@@ -15,6 +15,32 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
+  /*
+   * CEP's getSystemPath returns a file:// URL. The bundled CSInterface
+   * strips "file://" leaving "/C:/Users/..." on Windows, and Node's
+   * fs.existsSync rejects that leading slash before the drive letter —
+   * the panel then reports the backend missing even though it is
+   * installed correctly. Normalize to a real filesystem path.
+   */
+  function normalizeExtensionRoot(extRoot, platform) {
+    var p = String(extRoot || "").trim();
+    if (!p) {
+      return "";
+    }
+    if (p.indexOf("file://") === 0) {
+      p = p.replace(/^file:\/\//, "");
+      try {
+        p = decodeURI(p);
+      } catch (e) {}
+    }
+    if (platform === "win32") {
+      p = p.replace(/\//g, "\\");
+      // "\C:\Users\..." -> "C:\Users\..."
+      p = p.replace(/^\\([A-Za-z]:\\)/, "$1");
+    }
+    return p;
+  }
+
   function frozenBackendCandidates(extRoot, platform, join) {
     var exe = platform === "win32" ? "autocaption-backend.exe" : "autocaption-backend";
     return [
@@ -33,7 +59,7 @@
    *   null  (nothing usable found)
    */
   function resolveBackend(opts) {
-    var extRoot = opts.extRoot || "";
+    var extRoot = normalizeExtensionRoot(opts.extRoot || "", opts.platform || "");
     var platform = opts.platform || "";
     var join = opts.join;
     var existsSync = opts.existsSync;
@@ -53,8 +79,22 @@
     return null;
   }
 
+  /* Every path resolveBackend checks, for error messages/screenshots. */
+  function backendSearchPaths(opts) {
+    var extRoot = normalizeExtensionRoot(opts.extRoot || "", opts.platform || "");
+    var join = opts.join;
+    if (!extRoot || typeof join !== "function") {
+      return [];
+    }
+    return frozenBackendCandidates(extRoot, opts.platform || "", join).concat([
+      join(extRoot, "backend", "transcribe.py")
+    ]);
+  }
+
   return {
+    normalizeExtensionRoot: normalizeExtensionRoot,
     frozenBackendCandidates: frozenBackendCandidates,
+    backendSearchPaths: backendSearchPaths,
     resolveBackend: resolveBackend
   };
 });

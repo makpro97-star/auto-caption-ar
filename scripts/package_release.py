@@ -43,9 +43,18 @@ def main() -> int:
                         help="windows | mac-arm64 | mac-intel")
     parser.add_argument("--backend-dist", required=True,
                         help="PyInstaller onedir output dir (dist/autocaption-backend)")
-    parser.add_argument("--version", default="1.1.0")
+    parser.add_argument("--version", default=None,
+                        help="ignored if the panel manifest carries a version")
     parser.add_argument("--out-dir", default="dist-release")
     args = parser.parse_args()
+
+    # The panel manifest is the single source of truth for the version,
+    # so the zip name always matches the shipped panel even when CI
+    # passes a stale --version.
+    import re
+    manifest = (PANEL_SRC / "CSXS" / "manifest.xml").read_text(encoding="utf-8")
+    m = re.search(r'ExtensionBundleVersion="([^"]+)"', manifest)
+    version = m.group(1) if m else (args.version or "0.0.0")
 
     backend_dist = Path(args.backend_dist).resolve()
     exe_name = "autocaption-backend.exe" if args.label == "windows" else "autocaption-backend"
@@ -83,7 +92,7 @@ def main() -> int:
     shutil.copy2(ROOT / "LICENSES" / "THIRD-PARTY-LICENSES.txt",
                  staging / "LICENSES" / "THIRD-PARTY-LICENSES.txt")
 
-    zip_path = out_dir / f"{bundle_name}-v{args.version}.zip"
+    zip_path = out_dir / f"{bundle_name}-v{version}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for file in sorted(staging.rglob("*")):
             if file.is_file():

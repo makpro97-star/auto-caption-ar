@@ -193,6 +193,11 @@
   function getExtensionRoot() {
     var extPath = csInterface.getSystemPath(SystemPath.EXTENSION);
     if (extPath) {
+      // CEP returns a file:// URL; on Windows that becomes "/C:/Users/..."
+      // which Node cannot open. Normalize to a real filesystem path.
+      if (BackendSelect && BackendSelect.normalizeExtensionRoot) {
+        return BackendSelect.normalizeExtensionRoot(extPath, os ? os.platform() : "");
+      }
       return extPath;
     }
     if (typeof __dirname === "string") {
@@ -782,7 +787,19 @@
       // Development only: backend/transcribe.py via a system Python.
       var backend = resolveBackend();
       if (!backend) {
-        reject(new Error("محرك التفريغ غير موجود داخل مجلد الإضافة. أعد تثبيت الإضافة من ملف التثبيت الرسمي."));
+        var searched = [];
+        if (BackendSelect && BackendSelect.backendSearchPaths && path) {
+          searched = BackendSelect.backendSearchPaths({
+            extRoot: getExtensionRoot(),
+            platform: os ? os.platform() : "",
+            join: path.join
+          });
+        }
+        reject(new Error(
+          "محرك التفريغ غير موجود داخل مجلد الإضافة. أعد تثبيت الإضافة من ملف التثبيت الرسمي " +
+          "(أغلق بريمير أولاً، وتأكد إن الأنتي فايروس ما حجز ملف المحرك).\n" +
+          "المسارات المفحوصة:\n" + (searched.length ? searched.join("\n") : "(تعذّر تحديد مجلد الإضافة)")
+        ));
         return;
       }
 

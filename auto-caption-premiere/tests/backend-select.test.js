@@ -45,3 +45,43 @@ test("returns null when nothing is installed", () => {
   });
   assert.equal(res, null);
 });
+
+test("normalizes CEP file:// extension path on Windows", () => {
+  assert.equal(
+    BackendSelect.normalizeExtensionRoot(
+      "file:///C:/Users/Test/AppData/Roaming/Adobe/CEP/extensions/auto-caption-premiere",
+      "win32"
+    ),
+    "C:\\Users\\Test\\AppData\\Roaming\\Adobe\\CEP\\extensions\\auto-caption-premiere"
+  );
+  // CSInterface already stripped file:// leaving a leading slash
+  assert.equal(
+    BackendSelect.normalizeExtensionRoot("/C:/Users/Test/ext", "win32"),
+    "C:\\Users\\Test\\ext"
+  );
+  assert.equal(
+    BackendSelect.normalizeExtensionRoot("file:///Users/test/ext", "darwin"),
+    "/Users/test/ext"
+  );
+});
+
+test("resolves backend from un-normalized Windows CEP path", () => {
+  const winJoin = path.win32.join;
+  const frozen = "C:\\Users\\Test\\ext\\backend-dist\\autocaption-backend\\autocaption-backend.exe";
+  const res = BackendSelect.resolveBackend({
+    extRoot: "/C:/Users/Test/ext", platform: "win32", join: winJoin, existsSync: fakeFs([frozen])
+  });
+  assert.equal(res.kind, "frozen");
+  assert.equal(res.cmd, frozen);
+});
+
+test("backendSearchPaths lists frozen layouts and dev script", () => {
+  const paths = BackendSelect.backendSearchPaths({
+    extRoot: "/C:/ext", platform: "win32", join: path.win32.join
+  });
+  assert.deepEqual(paths, [
+    "C:\\ext\\backend-dist\\autocaption-backend\\autocaption-backend.exe",
+    "C:\\ext\\backend-dist\\autocaption-backend.exe",
+    "C:\\ext\\backend\\transcribe.py"
+  ]);
+});
