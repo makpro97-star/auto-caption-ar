@@ -22,9 +22,19 @@ BACKEND = os.path.join(ROOT, "auto-caption-premiere", "backend", "transcribe.py"
 
 # Bundle a static ffmpeg binary from the imageio-ffmpeg wheel so the frozen
 # backend finds it next to the executable (see find_ffmpeg in transcribe.py).
+import shutil
+
 import imageio_ffmpeg
 
-ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+# imageio-ffmpeg ships a versioned name (ffmpeg-win-x86_64-v7.1.exe etc.);
+# the backend looks for plain ffmpeg[.exe] next to the frozen executable,
+# so stage a renamed copy and bundle that.
+ffmpeg_src = imageio_ffmpeg.get_ffmpeg_exe()
+ffmpeg_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+ffmpeg_stage_dir = os.path.join(ROOT, "build", "ffmpeg-bin")
+os.makedirs(ffmpeg_stage_dir, exist_ok=True)
+ffmpeg_exe = os.path.join(ffmpeg_stage_dir, ffmpeg_name)
+shutil.copyfile(ffmpeg_src, ffmpeg_exe)
 binaries = [(ffmpeg_exe, ".")]
 datas = []
 hiddenimports = [
@@ -41,7 +51,7 @@ hiddenimports = [
 # These packages load native libraries / data files dynamically; collect
 # everything they ship so the frozen backend does not miss a .dylib/.dll.
 for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers",
-            "huggingface_hub", "av"):
+            "huggingface_hub", "av", "imageio_ffmpeg"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_binaries

@@ -62,6 +62,14 @@ def find_ffmpeg() -> Optional[str]:
         found = _usable_exe(str(bundle_dir / "ffmpeg" / exe_name))
         if found:
             return found
+        # Versioned names from imageio-ffmpeg (ffmpeg-win-x86_64-v7.1.exe…)
+        try:
+            for candidate in sorted(bundle_dir.glob("ffmpeg*")):
+                found = _usable_exe(str(candidate))
+                if found:
+                    return found
+        except OSError:
+            pass
     found = _usable_exe(shutil.which("ffmpeg"))
     if found:
         return found
@@ -118,13 +126,14 @@ def run_environment_check() -> int:
     ffmpeg_path = find_ffmpeg()
     fw_installed = False
     fw_version = None
+    fw_error = ""
     try:
         import faster_whisper  # type: ignore
 
         fw_installed = True
         fw_version = getattr(faster_whisper, "__version__", "unknown")
-    except Exception:
-        pass
+    except Exception as exc:  # surfaced in --check so CI logs show the cause
+        fw_error = f"{type(exc).__name__}: {exc}"
 
     cuda_available = detect_cuda() if fw_installed else False
 
@@ -135,6 +144,7 @@ def run_environment_check() -> int:
         python_version=sys.version.split()[0],
         faster_whisper_installed=fw_installed,
         faster_whisper_version=fw_version,
+        faster_whisper_error=fw_error,
         cuda_available=cuda_available,
         ffmpeg_installed=bool(ffmpeg_path),
         ffmpeg_path=ffmpeg_path or "",
