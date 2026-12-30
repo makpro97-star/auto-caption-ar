@@ -1,0 +1,215 @@
+name: Build and release Auto Caption AR
+
+# Windows first: every push to main builds Windows and publishes the zip
+# as a downloadable prerelease asset (test build). Tag v* builds Windows +
+# macOS and publishes a full Release. Manual dispatch builds all.
+# Nothing is code-signed (by choice): SmartScreen/Gatekeeper warning is
+# expected and explained in INSTALL.md.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for the zips"
+        required: false
+        default: "1.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build (windows)
+    runs-on: windows-latest
+    env:
+      LABEL: windows
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node (panel tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run panel unit tests
+        shell: bash
+        run: node --test auto-caption-premiere/tests/*.test.js
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r build/requirements-build.txt
+      - name: Freeze backend with PyInstaller
+        shell: bash
+        run: python -m PyInstaller --noconfirm --clean build/autocaption-backend.spec
+      - name: Smoke-test frozen backend
+        shell: bash
+        run: |
+          if [ "$LABEL" = "windows" ]; then
+            EXE="dist/autocaption-backend/autocaption-backend.exe"
+          else
+            EXE="dist/autocaption-backend/autocaption-backend"
+          fi
+          "$EXE" --check | tee check.json
+          grep -q '"faster_whisper_installed": true' check.json
+          grep -q '"ffmpeg_installed": true' check.json
+          grep -q '"frozen": true' check.json
+      - name: Package release zip
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="1.1.0"
+          fi
+          python scripts/package_release.py \
+            --label "$LABEL" \
+            --backend-dist dist/autocaption-backend \
+            --version "$VERSION" \
+            --out-dir dist-release
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoCaptionAR-${{ env.LABEL }}
+          path: dist-release/*.zip
+          if-no-files-found: error
+
+  build-mac:
+    name: Build (${{ matrix.label }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: mac-arm64
+          - os: macos-13
+            label: mac-intel
+    env:
+      LABEL: ${{ matrix.label }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node (panel tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run panel unit tests
+        shell: bash
+        run: node --test auto-caption-premiere/tests/*.test.js
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r build/requirements-build.txt
+      - name: Freeze backend with PyInstaller
+        shell: bash
+        run: python -m PyInstaller --noconfirm --clean build/autocaption-backend.spec
+      - name: Smoke-test frozen backend
+        shell: bash
+        run: |
+          if [ "$LABEL" = "windows" ]; then
+            EXE="dist/autocaption-backend/autocaption-backend.exe"
+          else
+            EXE="dist/autocaption-backend/autocaption-backend"
+          fi
+          "$EXE" --check | tee check.json
+          grep -q '"faster_whisper_installed": true' check.json
+          grep -q '"ffmpeg_installed": true' check.json
+          grep -q '"frozen": true' check.json
+      - name: Package release zip
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="1.1.0"
+          fi
+          python scripts/package_release.py \
+            --label "$LABEL" \
+            --backend-dist dist/autocaption-backend \
+            --version "$VERSION" \
+            --out-dir dist-release
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoCaptionAR-${{ env.LABEL }}
+          path: dist-release/*.zip
+          if-no-files-found: error
+
+  test-release:
+    name: Publish Windows test prerelease
+    needs: build-windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows zip
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoCaptionAR-windows
+          path: release-assets
+      - name: Publish prerelease with Windows zip
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.0-test.${{ github.run_number }}
+          name: Auto Caption AR v1.1.0 test build ${{ github.run_number }} (Windows)
+          prerelease: true
+          files: release-assets/*.zip
+          body: |
+            ## نسخة تجريبية للويندوز / Windows test build
+            نزّل `AutoCaptionAR-windows-v1.1.0.zip`، فك الضغط كامل، وشغّل `install.bat`.
+            إذا ظهر تحذير SmartScreen: **More info ← Run anyway** (البرنامج غير موقّع).
+            بعد التثبيت أعد تشغيل Premiere Pro وافتح:
+            **Window ← Extensions ← Auto Caption AR (كابشن تلقائي)**
+            أول توليد كابشن ينزّل نموذج `small` مرة واحدة (حوالي 490 ميغابايت)، وبعدها يشتغل بدون إنترنت.
+            التفاصيل في `INSTALL.md` داخل الزب.
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-mac]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all zips
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub Release with zips attached
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.zip
+          generate_release_notes: true
+          body: |
+            ## التثبيت / Install
+            - **Windows:** نزّل `AutoCaptionAR-windows-*.zip`، فك الضغط، وشغّل `install.bat`.
+              إذا ظهر تحذير SmartScreen: **More info ← Run anyway**.
+            - **macOS:** نزّل نسخة جهازك (arm64 لأجهزة M1/M2/M3/M4، intel للأقدم)،
+              فك الضغط، وكليك يمين على `install.command` ← **Open**.
+            - بعد التثبيت أعد تشغيل Premiere Pro وافتح:
+              **Window ← Extensions ← Auto Caption AR**
+            - أول توليد كابشن ينزّل نموذج `small` مرة واحدة (حوالي 490 ميغابايت).
+
+            البرنامج غير موقّع رقمياً، لذلك يظهر تحذير نظام التشغيل أول مرة فقط.
+            التفاصيل الكاملة في ملف `INSTALL.md` داخل كل زب.
