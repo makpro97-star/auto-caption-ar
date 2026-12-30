@@ -8,6 +8,8 @@ rem  Arabic reversed/garbled even with chcp 65001. Arabic guide
 rem  is in the .txt file next to this installer.
 rem  v1.1.1: verifies the backend really landed and runs; any
 rem  missing file fails loudly instead of printing success.
+rem  v1.1.2: backup folder name is guaranteed unique (suffix
+rem  loop), so repeat installs never collide with an old backup.
 rem ============================================================
 
 set "SCRIPT_DIR=%~dp0"
@@ -38,12 +40,34 @@ echo       %TARGET_DIR%
 if not exist "%CEP_ROOT%" mkdir "%CEP_ROOT%" || goto :fail
 
 rem Back up any previous version instead of deleting it.
-if exist "%TARGET_DIR%" (
-  for /f %%I in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "STAMP=%%I"
-  if not defined STAMP set "STAMP=backup"
-  echo       Previous version found - keeping backup: auto-caption-premiere.backup-%STAMP%
-  ren "%TARGET_DIR%" "auto-caption-premiere.backup-%STAMP%" || goto :locked
-)
+rem The backup name is guaranteed unique: if a folder with the
+rem timestamped name already exists (repeat installs, same-second
+rem reruns, PowerShell unavailable), a -1, -2, ... suffix is added
+rem until the name is free. Never reuse a fixed fallback name.
+if not exist "%TARGET_DIR%" goto :after_backup
+set "STAMP="
+for /f %%I in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "STAMP=%%I"
+if not defined STAMP set "STAMP=%RANDOM%-%RANDOM%"
+set "BACKUP_NAME=auto-caption-premiere.backup-%STAMP%"
+set /a BACKUP_N=0
+:backup_name_loop
+if not exist "%CEP_ROOT%\%BACKUP_NAME%" goto :backup_name_ready
+set /a BACKUP_N+=1
+set "BACKUP_NAME=auto-caption-premiere.backup-%STAMP%-%BACKUP_N%"
+goto :backup_name_loop
+:backup_name_ready
+echo       Previous version found - keeping backup: %BACKUP_NAME%
+ren "%TARGET_DIR%" "%BACKUP_NAME%" 2>nul
+if not exist "%TARGET_DIR%" goto :after_backup
+rem Rename failed even though the backup name is unique, so this
+rem is not a name collision: files are probably locked. Wait a
+rem moment (Premiere may still be closing) and retry once.
+echo       Rename failed - waiting 2 seconds and retrying once...
+timeout /t 2 /nobreak >nul 2>&1
+if not exist "%TARGET_DIR%" goto :after_backup
+ren "%TARGET_DIR%" "%BACKUP_NAME%" 2>nul
+if exist "%TARGET_DIR%" goto :locked
+:after_backup
 
 robocopy "%SOURCE_DIR%" "%TARGET_DIR%" /E /R:2 /W:2 /NFL /NDL /NJH /NJS /NP >nul
 set "RC=%ERRORLEVEL%"
@@ -103,8 +127,9 @@ echo      then extract and install again.
 goto :fail
 
 :locked
-echo [ERROR] Could not replace the previous version - Premiere Pro is
-echo probably open and locking its files.
+echo [ERROR] Could not move the previous version aside. The backup
+echo folder name was unique, so this is not a name collision -
+echo Premiere Pro is probably open and locking its files.
 echo Close Adobe Premiere Pro completely and run 1-INSTALL.bat again.
 goto :fail
 
