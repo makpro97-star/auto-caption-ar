@@ -52,7 +52,7 @@ Suggested repository name: **`auto-caption-ar`**
 
 ## First real Windows test (must do before publishing widely)
 - [ ] Fresh Windows 10/11 PC (or VM) with Premiere Pro, no Python installed.
-- [ ] Download zip, extract, run `install.bat`; confirm SmartScreen
+- [ ] Download zip, extract, run `1-INSTALL.bat`; confirm SmartScreen
       bypass (More info → Run anyway) matches INSTALL.md wording.
 - [ ] Installer finishes, backend check passes, panel appears in
       Window → Extensions after restarting Premiere.

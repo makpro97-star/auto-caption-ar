@@ -4,10 +4,10 @@ Assemble one downloadable release zip per platform.
 
 Layout inside the zip (what the end user sees after extracting):
     AutoCaptionAR-<label>/
-        install.bat            (Windows)  or  install.command (macOS)
+        1-INSTALL.bat          (Windows)  or  install.command (macOS)
         auto-caption-premiere/ (CEP panel + backend-dist/ frozen backend)
-        README.md
-        INSTALL.md
+        اقرأني.txt              (Arabic install guide, plain text)
+        README.txt
         LICENSES/THIRD-PARTY-LICENSES.txt
 
 Usage:
@@ -77,7 +77,7 @@ def main() -> int:
 
     # Installer at the top level so the user sees exactly one thing to run.
     if is_windows:
-        shutil.copy2(ROOT / "installers" / "windows" / "install.bat", staging / "install.bat")
+        shutil.copy2(ROOT / "installers" / "windows" / "install.bat", staging / "1-INSTALL.bat")
     else:
         installer = staging / "install.command"
         shutil.copy2(ROOT / "installers" / "mac" / "install.command", installer)
@@ -86,8 +86,8 @@ def main() -> int:
         backend_exe.chmod(0o755)
 
     # Docs + license notices
-    for name in ("README.md", "INSTALL.md"):
-        shutil.copy2(ROOT / name, staging / name)
+    shutil.copy2(ROOT / "INSTALL.md", staging / "اقرأني.txt")
+    shutil.copy2(ROOT / "README.md", staging / "README.txt")
     (staging / "LICENSES").mkdir()
     shutil.copy2(ROOT / "LICENSES" / "THIRD-PARTY-LICENSES.txt",
                  staging / "LICENSES" / "THIRD-PARTY-LICENSES.txt")
