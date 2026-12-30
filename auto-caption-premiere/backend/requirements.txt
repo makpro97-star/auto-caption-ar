@@ -1,0 +1,6 @@
+# Runtime dependencies of the transcription backend.
+# Pinned exactly: release builds freeze these with PyInstaller (Python 3.12),
+# so end users never install anything. Bump deliberately and re-test the
+# frozen build on macOS (arm64 + Intel) and Windows before publishing.
+faster-whisper==1.2.1
+imageio-ffmpeg==0.6.0

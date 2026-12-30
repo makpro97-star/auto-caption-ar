@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auto Caption AR — كابشن تلقائي</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-dot" id="connDot" title="حالة الاتصال ببريمير"></span>
+        <div>
+          <h1>Auto Caption AR</h1>
+          <span class="subtitle" id="seqStatus">جاري فحص الاتصال ببريمير...</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" id="btnRefreshSeq" title="تحديث معلومات التايملاين" aria-label="تحديث">↻</button>
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="editor" role="tab">المحرر</button>
+          <button class="tab-btn" data-tab="settings" role="tab">الإعدادات</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Editor View -->
+    <main class="view active" id="viewEditor">
+      <!-- Source & Generate Panel -->
+      <section class="card source-card" id="sourceCard">
+        <div class="card-head-row">
+          <span class="card-title">مصدر الصوت</span>
+          <button class="text-btn" id="btnToggleSource">طي ▲</button>
+        </div>
+
+        <div class="source-body" id="sourceBody">
+          <div class="segmented" id="sourceModeGroup">
+            <button class="seg-btn active" data-source="sequence">التايملاين النشط</button>
+            <button class="seg-btn" data-source="clip">الكليب المحدد</button>
+            <button class="seg-btn" data-source="file">ملف من الجهاز</button>
+          </div>
+
+          <!-- Sequence Options -->
+          <div class="source-options" id="seqOptions">
+            <div class="grid-2">
+              <label class="field">
+                <span>تراك الصوت</span>
+                <select id="audioTrackSelect">
+                  <option value="-1">الكل (غير المكتوم)</option>
+                </select>
+              </label>
+              <label class="checkbox-field inline-top">
+                <input type="checkbox" id="useInOutCheck" />
+                <span>نطاق In / Out فقط</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- File Picker Options -->
+          <div class="source-options hidden" id="fileOptions">
+            <div class="file-row">
+              <input type="text" id="manualFilePath" placeholder="اختر ملف فيديو أو صوت..." readonly />
+              <button class="btn secondary small" id="btnPickFile">استعراض</button>
+            </div>
+            <input type="file" id="browserFileInput" accept="audio/*,video/*" class="hidden" />
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>اللغة</span>
+              <select id="languageSelect">
+                <option value="ar" selected>العربية (ar)</option>
+                <option value="auto">اكتشاف تلقائي</option>
+                <option value="en">الإنجليزية (en)</option>
+                <option value="ku">الكردية (ku)</option>
+                <option value="fa">الفارسية (fa)</option>
+                <option value="tr">التركية (tr)</option>
+                <option value="fr">الفرنسية (fr)</option>
+                <option value="de">الألمانية (de)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>نموذج Whisper</span>
+              <select id="modelSelect">
+                <option value="tiny">tiny (أسرع - دقة أقل)</option>
+                <option value="base">base (سريع)</option>
+                <option value="small" selected>small (متوازن - ممتاز للبداية)</option>
+                <option value="medium">medium (دقة عالية للعربي)</option>
+                <option value="large-v3-turbo">large-v3-turbo (الأسرع بأعلى دقة)</option>
+                <option value="large-v3">large-v3 (أعلى دقة)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="action-row">
+            <button class="btn primary grow" id="btnTranscribe">توليد الكابشن تلقائياً</button>
+            <button class="btn danger hidden" id="btnCancel">إيقاف</button>
+          </div>
+        </div>
+
+        <!-- Progress Strip -->
+        <div class="progress-wrap hidden" id="progressWrap">
+          <div class="progress-top">
+            <span id="progressLabel">جاري التجهيز...</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Editor Toolbar -->
+      <section class="toolbar">
+        <div class="toolbar-group">
+          <button class="btn ghost small" id="btnOpenSrt" title="فتح ملف SRT موجود لتعديله">فتح SRT</button>
+          <button class="btn ghost small" id="btnAddCue" title="إضافة سطر كابشن جديد">+ سطر</button>
+          <button class="btn ghost small" id="btnUndo" title="تراجع (Ctrl+Z)" disabled>↶</button>
+          <button class="btn ghost small" id="btnRedo" title="إعادة (Ctrl+Y)" disabled>↷</button>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn ghost small" id="btnToggleFind" title="بحث واستبدال">بحث</button>
+          <button class="btn ghost small" id="btnToggleReflow" title="توزيع الكلمات والوقت">تنسيق</button>
+          <span class="badge" id="cueCountBadge">0 سطر</span>
+        </div>
+      </section>
+
+      <!-- Collapsible Search/Replace Bar -->
+      <section class="subbar hidden" id="findBar">
+        <div class="subbar-row">
+          <input type="text" id="findInput" placeholder="بحث عن نص..." />
+          <input type="text" id="replaceInput" placeholder="استبدال بـ..." />
+        </div>
+        <div class="subbar-row end">
+          <span class="muted small-text" id="findStatus"></span>
+          <button class="btn secondary small" id="btnReplaceAll">استبدال الكل</button>
+        </div>
+      </section>
+
+      <!-- Collapsible Reflow & Timing Bar -->
+      <section class="subbar hidden" id="reflowBar">
+        <div class="grid-3">
+          <label class="field compact">
+            <span>كلمات/سطر</span>
+            <input type="number" id="maxWordsInput" min="1" max="20" value="7" />
+          </label>
+          <label class="field compact">
+            <span>أحرف/سطر</span>
+            <input type="number" id="maxCharsInput" min="12" max="80" value="38" />
+          </label>
+          <label class="field compact">
+            <span>عدد الأسطر</span>
+            <select id="maxLinesInput">
+              <option value="1">1 سطر</option>
+              <option value="2" selected>2 سطرين</option>
+            </select>
+          </label>
+        </div>
+        <div class="subbar-row between">
+          <div class="shift-controls">
+            <span class="small-text muted">إزاحة الكل:</span>
+            <button class="btn secondary small" id="btnShiftMinus" title="تقديم نصف ثانية">-0.5ث</button>
+            <button class="btn secondary small" id="btnShiftPlus" title="تأخير نصف ثانية">+0.5ث</button>
+          </div>
+          <div class="shift-controls">
+            <button class="btn secondary small" id="btnNormalizePunct" title="تنظيف مسافات وعلامات الترقيم العربية">تنظيف ترقيم</button>
+            <button class="btn primary small" id="btnApplyReflow">إعادة تقسيم</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Hidden SRT File Input (for browser preview or fallback) -->
+      <input type="file" id="browserSrtInput" accept=".srt,text/plain" class="hidden" />
+
+      <!-- Caption List -->
+      <section class="captions-list" id="captionsList">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-icon">CC</div>
+          <h3>لا يوجد كابشن بعد</h3>
+          <p>اختر التايملاين النشط أو كليب محدد واضغط <strong>توليد الكابشن تلقائياً</strong>، أو افتح ملف <code>.srt</code> لتعديله هنا.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Settings View -->
+    <main class="view" id="viewSettings">
+      <section class="card">
+        <div class="card-head-row">
+          <span class="card-title">إعدادات Faster-Whisper المحلي</span>
+          <button class="btn secondary small" id="btnCheckEnv">فحص البيئة</button>
+        </div>
+
+        <div class="env-status hidden" id="envStatusBox"></div>
+
+        <label class="field">
+          <span>مسار Python (للتطوير فقط — اتركه فارغاً، المحرك مدمج)</span>
+          <input type="text" id="pythonPathInput" dir="ltr" placeholder="اتركه فارغاً — أو مثال: /opt/homebrew/bin/python3.12" />
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>الجهاز (Device)</span>
+            <select id="deviceSelect">
+              <option value="auto" selected>تلقائي (CUDA إن وجد)</option>
+              <option value="cpu">CPU فقط</option>
+              <option value="cuda">NVIDIA GPU (CUDA)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>الدقة الحسابية</span>
+            <select id="computeSelect">
+              <option value="auto" selected>تلقائي</option>
+              <option value="int8">int8 (موفّر للذاكرة)</option>
+              <option value="float16">float16 (GPU سريع)</option>
+              <option value="int8_float16">int8_float16</option>
+              <option value="float32">float32</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Beam Size</span>
+            <input type="number" id="beamSizeInput" min="1" max="10" value="5" />
+          </label>
+          <label class="checkbox-field inline-top">
+            <input type="checkbox" id="vadCheck" checked />
+            <span>تفعيل فلتر الصمت (VAD)</span>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>تلميح أولي (Prompt) — مفيد للهجة العراقية وأسماء المصطلحات</span>
+          <textarea id="promptInput" rows="2" placeholder="مثال: حديث باللهجة العراقية التقنية عن المونتاج وبريمير برو..."></textarea>
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-head-row">
+          <span class="card-title">تصدير الصوت والـ SRT</span>
+        </div>
+
+        <label class="field">
+          <span>مسار Preset تصدير WAV من بريمير (.epr) — اختياري</span>
+          <input type="text" id="eprPathInput" dir="ltr" placeholder="اتركه فارغاً لاستخدام FFmpeg مباشرةً بدون الحاجة لـ Preset" />
+        </label>
+
+        <label class="field">
+          <span>اتجاه عرض النص داخل المحرر</span>
+          <select id="editorDirSelect">
+            <option value="rtl" selected>من اليمين لليسار (RTL)</option>
+            <option value="auto">تلقائي حسب اللغة</option>
+            <option value="ltr">من اليسار لليمين (LTR)</option>
+          </select>
+        </label>
+
+        <div class="checkbox-stack">
+          <label class="checkbox-field">
+            <input type="checkbox" id="optAutoCollapse" checked />
+            <span>طي بطاقة المصدر تلقائياً بعد انتهاء التوليد</span>
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" id="optClearConfirm" checked />
+            <span>إظهار تأكيد عند استبدال الكابشن الحالي</span>
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button class="btn secondary grow" id="btnSaveSettings">حفظ الإعدادات</button>
+          <button class="btn danger" id="btnClearDraft">مسح المسودة</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Export Footer -->
+    <footer class="app-footer">
+      <div class="footer-opts">
+        <label class="checkbox-field mini">
+          <input type="checkbox" id="optRtlMarks" checked />
+          <span>علامات RTL</span>
+        </label>
+        <label class="checkbox-field mini">
+          <input type="checkbox" id="optBom" checked />
+          <span>UTF-8 BOM</span>
+        </label>
+        <label class="checkbox-field mini">
+          <input type="checkbox" id="optCrlf" />
+          <span>CRLF</span>
+        </label>
+      </div>
+      <div class="footer-buttons">
+        <button class="btn primary grow" id="btnImportToProject" title="تصدير واستيراد ملف SRT مباشرةً لمشروع بريمير">استيراد الكابشن للمشروع</button>
+        <button class="btn secondary" id="btnExportSrt">تصدير ملف SRT</button>
+        <button class="btn ghost" id="btnCopySrt" title="نسخ نص SRT للحافظة">نسخ</button>
+      </div>
+    </footer>
+
+    <!-- Toast Notification -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="./js/CSInterface.js"></script>
+  <script src="./js/srt-utils.js"></script>
+  <script src="./js/backend-select.js"></script>
+  <script src="./js/main.js"></script>
+</body>
+</html>

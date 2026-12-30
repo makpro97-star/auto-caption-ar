@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+dist/
+dist-release/
+build-output/
+*.egg-info/
+.DS_Store
+check.json
+auto-caption-premiere/backend-dist/

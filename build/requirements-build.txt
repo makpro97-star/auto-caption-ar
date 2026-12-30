@@ -1,0 +1,7 @@
+# Build-time dependencies (Python 3.12). Used only by CI / the developer
+# machine that freezes the backend — end users install nothing.
+# Runtime pins live in auto-caption-premiere/backend/requirements.txt and
+# are repeated here so a single install prepares the whole build.
+pyinstaller==6.11.1
+faster-whisper==1.2.1
+imageio-ffmpeg==0.6.0

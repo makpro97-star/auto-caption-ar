@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""
+Auto Caption AR - Local Faster-Whisper Transcription Backend
+Outputs newline-delimited JSON (NDJSON) events in UTF-8 to stdout so the
+Premiere Pro CEP panel can display real-time progress and Arabic captions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+# Force UTF-8 stdout/stderr on Windows so Arabic text never fails with cp1252.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+def emit(event: str, **payload: Any) -> None:
+    msg = {"event": event, **payload}
+    print(json.dumps(msg, ensure_ascii=False), flush=True)
+
+
+def _usable_exe(candidate: Optional[str]) -> Optional[str]:
+    if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
+def find_ffmpeg() -> Optional[str]:
+    """Find FFmpeg without relying on the minimal PATH GUI apps inherit.
+
+    Order: explicit env override, the ffmpeg binary bundled next to the
+    frozen backend executable (release builds), PATH, the imageio-ffmpeg
+    wheel (development), then common Homebrew / manual install locations.
+    """
+    for env_name in ("AUTO_CAPTION_FFMPEG", "IMAGEIO_FFMPEG_EXE"):
+        found = _usable_exe(os.environ.get(env_name))
+        if found:
+            return found
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    bundle_dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundle_dirs.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        bundle_dirs.extend([exe_dir, exe_dir.parent])
+    for bundle_dir in bundle_dirs:
+        found = _usable_exe(str(bundle_dir / exe_name))
+        if found:
+            return found
+        found = _usable_exe(str(bundle_dir / "ffmpeg" / exe_name))
+        if found:
+            return found
+    found = _usable_exe(shutil.which("ffmpeg"))
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        found = _usable_exe(imageio_ffmpeg.get_ffmpeg_exe())
+        if found:
+            return found
+    except Exception:
+        pass
+    for candidate in (
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/opt/local/bin/ffmpeg",
+    ):
+        found = _usable_exe(candidate)
+        if found:
+            return found
+    return None
+
+
+def model_download_root() -> Optional[str]:
+    """Keep downloaded Whisper models in a predictable per-user cache."""
+    override = os.environ.get("AUTO_CAPTION_MODEL_CACHE")
+    if override:
+        root = Path(override).expanduser()
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Caches" / "AutoCaptionAR" / "models"
+    elif sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            return None
+        root = Path(local_app_data) / "AutoCaptionAR" / "models"
+    else:
+        root = Path.home() / ".cache" / "AutoCaptionAR" / "models"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        return str(root)
+    except OSError:
+        return None
+
+
+def detect_cuda() -> bool:
+    try:
+        import ctranslate2  # type: ignore
+
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
+
+
+def run_environment_check() -> int:
+    ffmpeg_path = find_ffmpeg()
+    fw_installed = False
+    fw_version = None
+    try:
+        import faster_whisper  # type: ignore
+
+        fw_installed = True
+        fw_version = getattr(faster_whisper, "__version__", "unknown")
+    except Exception:
+        pass
+
+    cuda_available = detect_cuda() if fw_installed else False
+
+    emit(
+        "check",
+        frozen=bool(getattr(sys, "frozen", False)),
+        python=sys.executable,
+        python_version=sys.version.split()[0],
+        faster_whisper_installed=fw_installed,
+        faster_whisper_version=fw_version,
+        cuda_available=cuda_available,
+        ffmpeg_installed=bool(ffmpeg_path),
+        ffmpeg_path=ffmpeg_path or "",
+    )
+    return 0
+
+
+def build_atempo_filter(speed: float) -> str:
+    """Build chained ffmpeg atempo filters for arbitrary positive speed."""
+    if speed <= 0 or abs(speed - 1.0) < 0.001:
+        return ""
+    filters: List[str] = []
+    remaining = float(speed)
+    while remaining > 2.0:
+        filters.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5:
+        filters.append("atempo=0.5")
+        remaining /= 0.5
+    filters.append(f"atempo={remaining:.4f}")
+    return ",".join(filters)
+
+
+def run_ffmpeg(cmd: List[str]) -> None:
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        tail = "\n".join(proc.stderr.strip().splitlines()[-8:])
+        raise RuntimeError(f"فشل FFmpeg في معالجة الصوت:\n{tail}")
+
+
+def extract_single_clip_wav(
+    input_path: str,
+    output_wav: str,
+    start: Optional[float] = None,
+    duration: Optional[float] = None,
+) -> str:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        if (start is not None and start > 0) or (duration is not None and duration > 0):
+            raise RuntimeError(
+                "FFmpeg غير متاح داخل الإضافة. أعد تثبيت الإضافة من ملف التثبيت الرسمي."
+            )
+        return input_path
+
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    if start is not None and start > 0:
+        cmd += ["-ss", f"{start:.4f}"]
+    cmd += ["-i", input_path]
+    if duration is not None and duration > 0:
+        cmd += ["-t", f"{duration:.4f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output_wav]
+    run_ffmpeg(cmd)
+    return output_wav
+
+
+def mix_manifest_clips_to_wav(manifest_path: str, output_wav: str) -> tuple[str, float]:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError(
+            "FFmpeg غير متاح داخل الإضافة. أعد تثبيت الإضافة من ملف التثبيت الرسمي."
+        )
+
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    clips: List[Dict[str, Any]] = manifest.get("clips", [])
+    range_start = float(manifest.get("rangeStart", 0.0) or 0.0)
+    range_end = float(manifest.get("rangeEnd", 0.0) or 0.0)
+
+    valid_clips = [c for c in clips if c.get("mediaPath") and os.path.exists(c["mediaPath"])]
+    if not valid_clips:
+        raise RuntimeError("لم يتم العثور على أي ملف وسائط صالح من التايملاين.")
+
+    # Fast path for a single clip with simple offset
+    if range_end <= range_start:
+        range_end = max(float(c.get("end", 0.0)) for c in valid_clips)
+    total_duration = max(0.1, range_end - range_start)
+
+    # Deduplicate input files so FFmpeg opens each source file only once
+    unique_inputs: List[str] = []
+    input_index_map: Dict[str, int] = {}
+    for clip in valid_clips:
+        p = clip["mediaPath"]
+        if p not in input_index_map:
+            input_index_map[p] = len(unique_inputs)
+            unique_inputs.append(p)
+
+    # Build individual clipped WAV intermediates when there are many clips so we
+    # don't hit OS command-line length or file-descriptor limits.
+    if len(valid_clips) > 20:
+        emit("status", message=f"جاري تجهيز {len(valid_clips)} كليب صوتي...", progress=8)
+        temp_dir = Path(output_wav).parent / "clip_parts"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        part_args: List[str] = []
+        filter_parts: List[str] = []
+        mix_labels: List[str] = []
+        valid_idx = 0
+
+        for clip in valid_clips:
+            c_start = float(clip.get("start", 0.0))
+            c_end = float(clip.get("end", 0.0))
+            in_pt = float(clip.get("inPoint", 0.0))
+            speed = float(clip.get("speed", 1.0) or 1.0)
+            if c_end <= c_start:
+                continue
+
+            overlap_start = max(c_start, range_start)
+            overlap_end = min(c_end, range_end)
+            if overlap_end <= overlap_start:
+                continue
+
+            clip_offset = overlap_start - c_start
+            src_start = max(0.0, in_pt + clip_offset * speed)
+            out_dur = overlap_end - overlap_start
+            src_dur = out_dur * speed
+            delay_ms = max(0, int(round((overlap_start - range_start) * 1000)))
+
+            part_wav = str(temp_dir / f"part_{valid_idx}.wav")
+            cmd_part = [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{src_start:.4f}",
+                "-t",
+                f"{src_dur:.4f}",
+                "-i",
+                clip["mediaPath"],
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+            ]
+            atempo = build_atempo_filter(speed)
+            if atempo:
+                cmd_part += ["-af", atempo]
+            cmd_part += ["-c:a", "pcm_s16le", part_wav]
+            run_ffmpeg(cmd_part)
+
+            part_args += ["-i", part_wav]
+            label = f"a{valid_idx}"
+            filter_parts.append(
+                f"[{valid_idx}:a]adelay={delay_ms}|{delay_ms},apad=whole_dur={total_duration:.4f}[{label}]"
+            )
+            mix_labels.append(f"[{label}]")
+            valid_idx += 1
+
+        if valid_idx == 0:
+            raise RuntimeError("لا يوجد صوت فعّال ضمن النطاق المحدد.")
+
+        filter_complex = ";".join(filter_parts)
+        if valid_idx == 1:
+            map_label = mix_labels[0]
+        else:
+            filter_complex += (
+                f";{''.join(mix_labels)}amix=inputs={valid_idx}:duration=longest:dropout_transition=0:normalize=0,"
+                f"atrim=0:{total_duration:.4f}[mixed]"
+            )
+            map_label = "[mixed]"
+
+        cmd_mix = [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *part_args,
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            map_label,
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            output_wav,
+        ]
+        run_ffmpeg(cmd_mix)
+        return output_wav, range_start
+
+    # Direct single-pass filter_complex for <= 20 clips
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    for p in unique_inputs:
+        cmd += ["-i", p]
+
+    filter_parts = []
+    mix_labels = []
+    valid_idx = 0
+
+    for clip in valid_clips:
+        c_start = float(clip.get("start", 0.0))
+        c_end = float(clip.get("end", 0.0))
+        in_pt = float(clip.get("inPoint", 0.0))
+        speed = float(clip.get("speed", 1.0) or 1.0)
+        if c_end <= c_start:
+            continue
+
+        overlap_start = max(c_start, range_start)
+        overlap_end = min(c_end, range_end)
+        if overlap_end <= overlap_start:
+            continue
+
+        clip_offset = overlap_start - c_start
+        src_start = max(0.0, in_pt + clip_offset * speed)
+        out_dur = overlap_end - overlap_start
+        src_end = src_start + out_dur * speed
+        delay_ms = max(0, int(round((overlap_start - range_start) * 1000)))
+        in_idx = input_index_map[clip["mediaPath"]]
+
+        chain = [
+            f"atrim=start={src_start:.4f}:end={src_end:.4f}",
+            "asetpts=PTS-STARTPTS",
+        ]
+        atempo = build_atempo_filter(speed)
+        if atempo:
+            chain.append(atempo)
+        chain.append("aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono")
+        if delay_ms > 0:
+            chain.append(f"adelay={delay_ms}|{delay_ms}")
+        chain.append(f"apad=whole_dur={total_duration:.4f}")
+
+        label = f"a{valid_idx}"
+        filter_parts.append(f"[{in_idx}:a]{','.join(chain)}[{label}]")
+        mix_labels.append(f"[{label}]")
+        valid_idx += 1
+
+    if valid_idx == 0:
+        raise RuntimeError("لا يوجد صوت فعّال ضمن النطاق المحدد.")
+
+    filter_complex = ";".join(filter_parts)
+    if valid_idx == 1:
+        map_label = mix_labels[0]
+    else:
+        filter_complex += (
+            f";{''.join(mix_labels)}amix=inputs={valid_idx}:duration=longest:dropout_transition=0:normalize=0,"
+            f"atrim=0:{total_duration:.4f}[mixed]"
+        )
+        map_label = "[mixed]"
+
+    cmd += [
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        map_label,
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+        output_wav,
+    ]
+    run_ffmpeg(cmd)
+    return output_wav, range_start
+
+
+def resolve_device_and_compute(device: str, compute_type: str) -> tuple[str, str]:
+    chosen_device = device
+    if chosen_device == "auto":
+        chosen_device = "cuda" if detect_cuda() else "cpu"
+
+    chosen_compute = compute_type
+    if chosen_compute == "auto":
+        chosen_compute = "float16" if chosen_device == "cuda" else "int8"
+
+    return chosen_device, chosen_compute
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Auto Caption AR - Faster-Whisper backend")
+    parser.add_argument("--check", action="store_true", help="Check Python, faster-whisper, CUDA, and FFmpeg")
+    parser.add_argument("--input", type=str, help="Path to input audio/video file")
+    parser.add_argument("--manifest", type=str, help="Path to JSON clip manifest exported from Premiere")
+    parser.add_argument("--start", type=float, default=None, help="Trim start offset in seconds (single input)")
+    parser.add_argument("--duration", type=float, default=None, help="Trim duration in seconds (single input)")
+    parser.add_argument("--time-offset", type=float, default=0.0, help="Seconds added to every emitted timestamp")
+    parser.add_argument("--model", type=str, default="small", help="Faster-Whisper model name or local path")
+    parser.add_argument("--language", type=str, default="ar", help="Language code (ar, en, auto, ...)")
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument(
+        "--compute-type",
+        type=str,
+        default="auto",
+        choices=["auto", "int8", "float16", "float32", "int8_float16"],
+    )
+    parser.add_argument("--beam-size", type=int, default=5)
+    parser.add_argument("--vad", action="store_true", help="Enable Silero VAD filter")
+    parser.add_argument("--prompt", type=str, default="", help="Optional initial prompt for dialect/names")
+    parser.add_argument("--no-word-timestamps", action="store_true", help="Disable word-level timestamps")
+    parser.add_argument("--task", type=str, default="transcribe", choices=["transcribe", "translate"])
+    args = parser.parse_args()
+
+    if args.check:
+        return run_environment_check()
+
+    if not args.input and not args.manifest:
+        emit("error", message="يرجى تحديد ملف صوتي (--input) أو ملف تخطيط تايملاين (--manifest).")
+        return 1
+
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except ImportError:
+        emit(
+            "error",
+            message=(
+                "مكتبة faster-whisper غير متاحة. "
+                "أعد تثبيت الإضافة من ملف التثبيت الرسمي."
+            ),
+        )
+        return 1
+
+    temp_dir = tempfile.mkdtemp(prefix="auto_caption_ar_")
+    try:
+        temp_wav = os.path.join(temp_dir, "audio_16k.wav")
+        time_offset = float(args.time_offset or 0.0)
+
+        emit("status", message="جاري استخراج وتجهيز الصوت...", progress=5)
+
+        if args.manifest:
+            audio_path, manifest_offset = mix_manifest_clips_to_wav(args.manifest, temp_wav)
+            if time_offset == 0.0:
+                time_offset = manifest_offset
+        else:
+            if not os.path.exists(args.input):
+                raise RuntimeError(f"ملف الوسائط غير موجود: {args.input}")
+            audio_path = extract_single_clip_wav(args.input, temp_wav, args.start, args.duration)
+
+        device, compute_type = resolve_device_and_compute(args.device, args.compute_type)
+        emit(
+            "status",
+            message=f"جاري تحميل نموذج {args.model} ({device.upper()} / {compute_type})...",
+            progress=15,
+        )
+
+        download_root = None if os.path.isdir(args.model) else model_download_root()
+        model = WhisperModel(
+            args.model,
+            device=device,
+            compute_type=compute_type,
+            download_root=download_root,
+        )
+
+        language = None if not args.language or args.language == "auto" else args.language
+        initial_prompt = args.prompt.strip() or None
+        word_timestamps = not args.no_word_timestamps
+
+        emit("status", message="جاري تحويل الصوت إلى نص...", progress=22)
+
+        segments_iter, info = model.transcribe(
+            audio_path,
+            language=language,
+            task=args.task,
+            beam_size=max(1, args.beam_size),
+            vad_filter=bool(args.vad),
+            vad_parameters={"min_silence_duration_ms": 400} if args.vad else None,
+            initial_prompt=initial_prompt,
+            word_timestamps=word_timestamps,
+            condition_on_previous_text=True,
+        )
+
+        duration = float(getattr(info, "duration", 0.0) or 0.0)
+        detected_lang = getattr(info, "language", language or "auto")
+        detected_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+
+        emit(
+            "meta",
+            language=detected_lang,
+            language_probability=round(detected_prob, 3),
+            duration=round(duration, 3),
+            device=device,
+            compute_type=compute_type,
+        )
+
+        collected_segments: List[Dict[str, Any]] = []
+        for idx, seg in enumerate(segments_iter, start=1):
+            seg_start = round(float(seg.start) + time_offset, 3)
+            seg_end = round(float(seg.end) + time_offset, 3)
+            seg_text = (seg.text or "").strip()
+            if not seg_text:
+                continue
+
+            words_list: List[Dict[str, Any]] = []
+            if word_timestamps and getattr(seg, "words", None):
+                for w in seg.words:
+                    w_text = (getattr(w, "word", "") or "").strip()
+                    if not w_text:
+                        continue
+                    words_list.append(
+                        {
+                            "word": w_text,
+                            "start": round(float(w.start) + time_offset, 3),
+                            "end": round(float(w.end) + time_offset, 3),
+                        }
+                    )
+
+            seg_obj = {
+                "id": idx,
+                "start": seg_start,
+                "end": max(seg_start + 0.1, seg_end),
+                "text": seg_text,
+                "words": words_list,
+            }
+            collected_segments.append(seg_obj)
+
+            pct = 22
+            if duration > 0:
+                pct = min(98, 22 + int(round((float(seg.end) / duration) * 76)))
+            emit("segment", segment=seg_obj, progress=pct)
+
+        emit(
+            "done",
+            segments=collected_segments,
+            language=detected_lang,
+            duration=round(duration, 3),
+            progress=100,
+        )
+        return 0
+    except KeyboardInterrupt:
+        emit("error", message="تم إلغاء العملية.")
+        return 130
+    except Exception as exc:
+        emit("error", message=str(exc))
+        return 1
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
