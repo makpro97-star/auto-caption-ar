@@ -51,7 +51,7 @@ hiddenimports = [
 # These packages load native libraries / data files dynamically; collect
 # everything they ship so the frozen backend does not miss a .dylib/.dll.
 for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers",
-            "huggingface_hub", "av", "imageio_ffmpeg"):
+            "huggingface_hub", "av", "imageio_ffmpeg", "numpy"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_binaries

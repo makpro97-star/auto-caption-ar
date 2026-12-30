@@ -3,5 +3,8 @@
 # Runtime pins live in auto-caption-premiere/backend/requirements.txt and
 # are repeated here so a single install prepares the whole build.
 pyinstaller==6.11.1
+# numpy 2.6 breaks under this PyInstaller (missing numpy._core._exceptions
+# in the frozen app, seen in CI run 3); pin a version with a mature hook.
+numpy==2.2.6
 faster-whisper==1.2.1
 imageio-ffmpeg==0.6.0
