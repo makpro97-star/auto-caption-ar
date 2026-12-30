@@ -149,6 +149,15 @@ def run_environment_check() -> int:
         ffmpeg_installed=bool(ffmpeg_path),
         ffmpeg_path=ffmpeg_path or "",
     )
+    if not fw_installed or not ffmpeg_path:
+        # GitHub Actions turns this into a visible annotation, which is how
+        # CI smoke-test failures get diagnosed without log access.
+        print(
+            "::error::backend check failed "
+            f"faster_whisper={fw_installed} error={fw_error!r} "
+            f"ffmpeg={ffmpeg_path!r} frozen={bool(getattr(sys, 'frozen', False))}",
+            flush=True,
+        )
     return 0
 
 
