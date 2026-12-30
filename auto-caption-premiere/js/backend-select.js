@@ -79,6 +79,38 @@
     return null;
   }
 
+  /*
+   * Derive the extension root from the panel page URL
+   * (window.location.href), e.g.
+   *   file:///C:/Users/MAK/AppData/Roaming/Adobe/CEP/extensions/auto-caption-premiere/index.html
+   *   -> C:\Users\MAK\...\auto-caption-premiere
+   * Fallback for when CEP getSystemPath returns empty. Handles
+   * percent-encoded spaces/Arabic usernames, query strings and hashes.
+   * Returns "" for non-file URLs.
+   */
+  function extensionRootFromLocationHref(href, platform) {
+    var p = String(href || "").trim();
+    if (p.indexOf("file:") !== 0) {
+      return "";
+    }
+    p = p.replace(/^file:\/\//, "").replace(/^file:/, "");
+    p = p.split("#")[0].split("?")[0];
+    try {
+      p = decodeURIComponent(p);
+    } catch (e) {
+      try {
+        p = decodeURI(p);
+      } catch (e2) {}
+    }
+    // Drop the page filename (index.html) -> containing directory.
+    var slash = p.lastIndexOf("/");
+    if (slash < 0) {
+      return "";
+    }
+    p = p.slice(0, slash);
+    return normalizeExtensionRoot(p, platform);
+  }
+
   /* Every path resolveBackend checks, for error messages/screenshots. */
   function backendSearchPaths(opts) {
     var extRoot = normalizeExtensionRoot(opts.extRoot || "", opts.platform || "");
@@ -93,6 +125,7 @@
 
   return {
     normalizeExtensionRoot: normalizeExtensionRoot,
+    extensionRootFromLocationHref: extensionRootFromLocationHref,
     frozenBackendCandidates: frozenBackendCandidates,
     backendSearchPaths: backendSearchPaths,
     resolveBackend: resolveBackend

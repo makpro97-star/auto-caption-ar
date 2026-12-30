@@ -10,22 +10,70 @@
   var SrtUtils = window.SrtUtils;
   var BackendSelect = window.BackendSelect;
 
-  // Support Node.js across CEP 9–12 (--enable-nodejs / --mixed-context)
+  // Support Node.js across CEP 9–12 (--enable-nodejs / --mixed-context).
+  // Try every known entry point and guard each module load separately,
+  // so one failure never nulls the rest. Diagnostics are kept so the
+  // error message can pinpoint what CEP actually provided.
+  var nodeDiag = {
+    cepNode: false,
+    globalRequire: false,
+    windowRequire: false,
+    errors: []
+  };
   var nodeRequire = null;
   try {
     if (window.cep_node && typeof window.cep_node.require === "function") {
+      nodeDiag.cepNode = true;
       nodeRequire = window.cep_node.require;
-    } else if (typeof require === "function") {
-      nodeRequire = require;
     }
   } catch (e) {
-    nodeRequire = null;
+    nodeDiag.errors.push("cep_node: " + (e && e.message ? e.message : e));
+  }
+  if (!nodeRequire) {
+    try {
+      if (typeof require === "function") {
+        nodeDiag.globalRequire = true;
+        nodeRequire = require;
+      }
+    } catch (e) {
+      nodeDiag.errors.push("require: " + (e && e.message ? e.message : e));
+    }
+  }
+  if (!nodeRequire) {
+    try {
+      if (typeof window.require === "function") {
+        nodeDiag.windowRequire = true;
+        nodeRequire = window.require;
+      }
+    } catch (e) {
+      nodeDiag.errors.push("window.require: " + (e && e.message ? e.message : e));
+    }
   }
 
-  var fs = nodeRequire ? nodeRequire("fs") : null;
-  var path = nodeRequire ? nodeRequire("path") : null;
-  var os = nodeRequire ? nodeRequire("os") : null;
-  var childProcess = nodeRequire ? nodeRequire("child_process") : null;
+  function safeRequire(name) {
+    if (!nodeRequire) {
+      return null;
+    }
+    try {
+      return nodeRequire(name);
+    } catch (e) {
+      nodeDiag.errors.push(name + ": " + (e && e.message ? e.message : e));
+      return null;
+    }
+  }
+
+  var fs = safeRequire("fs");
+  var path = safeRequire("path");
+  var os = safeRequire("os");
+  var childProcess = safeRequire("child_process");
+
+  // Captured at load time; document.currentScript is null later.
+  var ownScriptSrc = "";
+  try {
+    if (document.currentScript && document.currentScript.src) {
+      ownScriptSrc = document.currentScript.src;
+    }
+  } catch (e) {}
 
   var STORAGE_SETTINGS_KEY = "auto_caption_ar_settings_v1";
   var STORAGE_DRAFT_KEY = "auto_caption_ar_draft_v1";
@@ -190,20 +238,117 @@
     return JSON.stringify(String(str || ""));
   }
 
-  function getExtensionRoot() {
-    var extPath = csInterface.getSystemPath(SystemPath.EXTENSION);
-    if (extPath) {
-      // CEP returns a file:// URL; on Windows that becomes "/C:/Users/..."
-      // which Node cannot open. Normalize to a real filesystem path.
-      if (BackendSelect && BackendSelect.normalizeExtensionRoot) {
-        return BackendSelect.normalizeExtensionRoot(extPath, os ? os.platform() : "");
-      }
-      return extPath;
+  function detectPlatform() {
+    if (os && typeof os.platform === "function") {
+      return os.platform();
     }
-    if (typeof __dirname === "string") {
-      return path ? path.resolve(__dirname, "..") : __dirname;
+    var nav = "";
+    try {
+      nav = String(navigator.platform || "") + " " + String(navigator.userAgent || "");
+    } catch (e) {}
+    if (/win/i.test(nav)) {
+      return "win32";
+    }
+    if (/mac/i.test(nav)) {
+      return "darwin";
     }
     return "";
+  }
+
+  var rawSystemPath = null; // kept verbatim for error diagnostics
+
+  /*
+   * Every plausible extension-root candidate, best first. CEP's
+   * getSystemPath has been seen returning empty on real Premiere
+   * installs, which left the panel unable to find its own backend;
+   * the page URL and script URL always point inside the extension.
+   */
+  function getExtensionRootCandidates() {
+    var platform = detectPlatform();
+    var out = [];
+    var seen = {};
+    function add(source, root) {
+      var r = root ? String(root).trim() : "";
+      if (r && BackendSelect && BackendSelect.normalizeExtensionRoot) {
+        r = BackendSelect.normalizeExtensionRoot(r, platform);
+      }
+      if (r && !seen[r]) {
+        seen[r] = true;
+        out.push({ source: source, root: r });
+      }
+    }
+
+    try {
+      rawSystemPath = csInterface.getSystemPath(SystemPath.EXTENSION);
+    } catch (e) {
+      rawSystemPath = "";
+      nodeDiag.errors.push("getSystemPath: " + (e && e.message ? e.message : e));
+    }
+    add("getSystemPath", rawSystemPath);
+
+    if (BackendSelect && BackendSelect.extensionRootFromLocationHref) {
+      var href = "";
+      try {
+        href = window.location.href;
+      } catch (e) {}
+      add("location.href", BackendSelect.extensionRootFromLocationHref(href, platform));
+      // ownScriptSrc is .../js/main.js -> root is two levels up.
+      var scriptDir = BackendSelect.extensionRootFromLocationHref(ownScriptSrc, platform);
+      if (scriptDir) {
+        var sep = platform === "win32" ? "\\" : "/";
+        var cut = scriptDir.lastIndexOf(sep);
+        add("currentScript", cut > 0 ? scriptDir.slice(0, cut) : scriptDir);
+      }
+    }
+
+    try {
+      if (typeof __dirname === "string" && __dirname) {
+        add("__dirname", path ? path.resolve(__dirname, "..") : __dirname);
+      }
+    } catch (e) {}
+
+    // Last resort only: cwd, and only if it actually holds the backend.
+    try {
+      var proc = (window.cep_node && window.cep_node.process) ||
+        (typeof process !== "undefined" ? process : null);
+      if (proc && typeof proc.cwd === "function" && fs && path) {
+        var cwd = proc.cwd();
+        if (cwd && fs.existsSync(path.join(cwd, "backend-dist"))) {
+          add("cwd", cwd);
+        }
+      }
+    } catch (e) {}
+
+    return out;
+  }
+
+  function getExtensionRoot() {
+    var candidates = getExtensionRootCandidates();
+    return candidates.length ? candidates[0].root : "";
+  }
+
+  function backendDiagnostics(searched) {
+    var href = "";
+    try {
+      href = window.location.href;
+    } catch (e) {}
+    var lines = [
+      "تشخيص (صوّر هاي الرسالة إذا استمر الخطأ):",
+      "getSystemPath: " + (rawSystemPath === null ? "(لم يُقرأ)" : (rawSystemPath || "(فارغ)")),
+      "location: " + (href || "(فارغ)"),
+      "Node: cep_node=" + (nodeDiag.cepNode ? "نعم" : "لا") +
+        " require=" + (nodeDiag.globalRequire ? "نعم" : "لا") +
+        " window.require=" + (nodeDiag.windowRequire ? "نعم" : "لا"),
+      "الوحدات: fs=" + (fs ? "نعم" : "لا") + " path=" + (path ? "نعم" : "لا") +
+        " os=" + (os ? "نعم" : "لا") + " child_process=" + (childProcess ? "نعم" : "لا") +
+        " BackendSelect=" + (BackendSelect ? "نعم" : "لا")
+    ];
+    if (nodeDiag.errors.length) {
+      lines.push("أخطاء: " + nodeDiag.errors.join(" | "));
+    }
+    lines.push("المسارات المفحوصة:");
+    lines.push(searched && searched.length ? searched.join("\n") : "(تعذّر تحديد مجلد الإضافة)");
+    return lines.join("\n");
   }
 
   function getBackendScriptPath() {
@@ -773,12 +918,40 @@
     if (!fs || !path || !BackendSelect) {
       return null;
     }
-    return BackendSelect.resolveBackend({
-      extRoot: getExtensionRoot(),
-      platform: os ? os.platform() : "",
-      join: path.join,
-      existsSync: fs.existsSync
+    var platform = detectPlatform();
+    var candidates = getExtensionRootCandidates();
+    for (var i = 0; i < candidates.length; i++) {
+      var found = BackendSelect.resolveBackend({
+        extRoot: candidates[i].root,
+        platform: platform,
+        join: path.join,
+        existsSync: fs.existsSync
+      });
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  function allBackendSearchPaths() {
+    var searched = [];
+    if (!BackendSelect || !BackendSelect.backendSearchPaths || !path) {
+      return searched;
+    }
+    var platform = detectPlatform();
+    getExtensionRootCandidates().forEach(function (c) {
+      BackendSelect.backendSearchPaths({
+        extRoot: c.root,
+        platform: platform,
+        join: path.join
+      }).forEach(function (p) {
+        if (searched.indexOf(p) < 0) {
+          searched.push(p);
+        }
+      });
     });
+    return searched;
   }
 
   function spawnBackend(args, onEvent) {
@@ -786,19 +959,11 @@
       // Release builds: frozen backend executable, no Python needed.
       // Development only: backend/transcribe.py via a system Python.
       var backend = resolveBackend();
-      if (!backend) {
-        var searched = [];
-        if (BackendSelect && BackendSelect.backendSearchPaths && path) {
-          searched = BackendSelect.backendSearchPaths({
-            extRoot: getExtensionRoot(),
-            platform: os ? os.platform() : "",
-            join: path.join
-          });
-        }
+      if (!backend || !childProcess) {
         reject(new Error(
           "محرك التفريغ غير موجود داخل مجلد الإضافة. أعد تثبيت الإضافة من ملف التثبيت الرسمي " +
           "(أغلق بريمير أولاً، وتأكد إن الأنتي فايروس ما حجز ملف المحرك).\n" +
-          "المسارات المفحوصة:\n" + (searched.length ? searched.join("\n") : "(تعذّر تحديد مجلد الإضافة)")
+          backendDiagnostics(allBackendSearchPaths())
         ));
         return;
       }

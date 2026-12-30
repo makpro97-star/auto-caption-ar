@@ -85,3 +85,55 @@ test("backendSearchPaths lists frozen layouts and dev script", () => {
     "C:\\ext\\backend\\transcribe.py"
   ]);
 });
+
+test("normalizes Windows CEP path with spaces and %20", () => {
+  assert.equal(
+    BackendSelect.normalizeExtensionRoot(
+      "file:///C:/Users/Mohammed%20Abbas/AppData/Roaming/Adobe/CEP/extensions/auto-caption-premiere",
+      "win32"
+    ),
+    "C:\\Users\\Mohammed Abbas\\AppData\\Roaming\\Adobe\\CEP\\extensions\\auto-caption-premiere"
+  );
+  const frozen = "C:\\Users\\Mohammed Abbas\\ext\\backend-dist\\autocaption-backend\\autocaption-backend.exe";
+  const res = BackendSelect.resolveBackend({
+    extRoot: "file:///C:/Users/Mohammed%20Abbas/ext",
+    platform: "win32", join: path.win32.join, existsSync: fakeFs([frozen])
+  });
+  assert.equal(res.cmd, frozen);
+  const searched = BackendSelect.backendSearchPaths({
+    extRoot: "file:///C:/Users/Mohammed%20Abbas/ext",
+    platform: "win32", join: path.win32.join
+  });
+  assert.equal(searched[0], frozen);
+});
+
+test("derives extension root from Windows location.href with encoded spaces", () => {
+  assert.equal(
+    BackendSelect.extensionRootFromLocationHref(
+      "file:///C:/Users/Mohammed%20Abbas/AppData/Roaming/Adobe/CEP/extensions/auto-caption-premiere/index.html",
+      "win32"
+    ),
+    "C:\\Users\\Mohammed Abbas\\AppData\\Roaming\\Adobe\\CEP\\extensions\\auto-caption-premiere"
+  );
+});
+
+test("derives extension root from location.href with Arabic username", () => {
+  const href = "file:///C:/Users/" + encodeURIComponent("محمد") +
+    "/AppData/Roaming/Adobe/CEP/extensions/auto-caption-premiere/index.html?x=1#top";
+  assert.equal(
+    BackendSelect.extensionRootFromLocationHref(href, "win32"),
+    "C:\\Users\\محمد\\AppData\\Roaming\\Adobe\\CEP\\extensions\\auto-caption-premiere"
+  );
+});
+
+test("derives extension root from macOS location.href, rejects non-file", () => {
+  assert.equal(
+    BackendSelect.extensionRootFromLocationHref(
+      "file:///Users/test/Library/Application%20Support/Adobe/CEP/extensions/auto-caption-premiere/index.html",
+      "darwin"
+    ),
+    "/Users/test/Library/Application Support/Adobe/CEP/extensions/auto-caption-premiere"
+  );
+  assert.equal(BackendSelect.extensionRootFromLocationHref("https://example.com/index.html", "win32"), "");
+  assert.equal(BackendSelect.extensionRootFromLocationHref("", "win32"), "");
+});
