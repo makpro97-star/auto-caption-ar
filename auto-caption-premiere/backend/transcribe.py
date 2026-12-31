@@ -10,10 +10,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -422,6 +425,128 @@ def mix_manifest_clips_to_wav(manifest_path: str, output_wav: str) -> tuple[str,
     return output_wav, range_start
 
 
+class ModelDownloadError(RuntimeError):
+    """Model could not be downloaded; message is user-facing Arabic."""
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    for obj in (exc, getattr(exc, "response", None)):
+        code = getattr(obj, "status_code", None)
+        if isinstance(code, int):
+            return code
+    m = re.search(r"\b(429|5\d\d)\b", str(exc))
+    return int(m.group(1)) if m else None
+
+
+def _retry_after_seconds(exc: BaseException) -> Optional[float]:
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        value = headers.get("Retry-After") or headers.get("retry-after")
+        return min(120.0, float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def is_transient_download_error(exc: BaseException) -> bool:
+    status = _http_status(exc)
+    if status == 429 or (status is not None and 500 <= status < 600):
+        return True
+    name = type(exc).__name__.lower()
+    if any(k in name for k in ("connection", "timeout", "temporarily", "incomplete", "chunked")):
+        return True
+    text = str(exc).lower()
+    return any(
+        k in text
+        for k in (
+            "too many requests",
+            "connection error",
+            "connection reset",
+            "timed out",
+            "timeout",
+            "temporary failure",
+            "name resolution",
+            "network is unreachable",
+            "eof occurred",
+        )
+    )
+
+
+def arabic_download_error(exc: BaseException, model_name: str) -> str:
+    status = _http_status(exc)
+    if status == 429:
+        head = (
+            f"تعذّر تنزيل نموذج {model_name}: خادم النماذج مشغول هسه ورفض الطلب "
+            "لأنه وصل حد الطلبات (429). انتظر كم دقيقة وجرّب مرة ثانية، "
+            "أو اختر نموذجاً أصغر مثل small."
+        )
+    elif status is not None and 500 <= status < 600:
+        head = (
+            f"تعذّر تنزيل نموذج {model_name}: خادم النماذج عنده عطل مؤقت "
+            f"({status}). انتظر كم دقيقة وجرّب مرة ثانية، أو اختر نموذجاً أصغر."
+        )
+    else:
+        head = (
+            f"تعذّر تنزيل نموذج {model_name}. تأكد من اتصال الإنترنت وجرّب مرة "
+            "ثانية، أو اختر نموذجاً أصغر مثل small."
+        )
+    return f"{head}\nتشخيص: {type(exc).__name__}: {exc}"
+
+
+def load_whisper_model(
+    model_cls: Any,
+    model_name: str,
+    device: str,
+    compute_type: str,
+    download_root: Optional[str],
+    emit_fn: Any = emit,
+    sleep_fn: Any = time.sleep,
+    jitter_fn: Any = lambda: random.uniform(0, 3),
+    max_attempts: int = 5,
+) -> Any:
+    """Load model, preferring cache (no network), retrying transient HF errors."""
+    kwargs: Dict[str, Any] = {
+        "device": device,
+        "compute_type": compute_type,
+        "download_root": download_root,
+    }
+    if not os.path.isdir(model_name):
+        # Already downloaded? Use it without touching the network at all.
+        try:
+            return model_cls(model_name, local_files_only=True, **kwargs)
+        except TypeError:
+            pass  # older faster-whisper without local_files_only
+        except Exception:
+            pass  # not cached yet (or incomplete): fall through to download
+
+    last_exc: Optional[BaseException] = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return model_cls(model_name, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if not is_transient_download_error(exc) or attempt >= max_attempts:
+                break
+            wait = _retry_after_seconds(exc)
+            if wait is None:
+                wait = min(60.0, 5.0 * (2 ** (attempt - 1))) + jitter_fn()
+            status = _http_status(exc)
+            reason = f"الخادم مشغول ({status})" if status else "انقطع الاتصال"
+            emit_fn(
+                "status",
+                message=(
+                    f"الموديل {model_name} دا ينزّل، {reason}، "
+                    f"إعادة محاولة {attempt + 1} من {max_attempts} "
+                    f"بعد {int(round(wait))} ثانية..."
+                ),
+                progress=15,
+            )
+            sleep_fn(wait)
+    assert last_exc is not None
+    if is_transient_download_error(last_exc):
+        raise ModelDownloadError(arabic_download_error(last_exc, model_name)) from last_exc
+    raise last_exc
+
+
 def resolve_device_and_compute(device: str, compute_type: str) -> tuple[str, str]:
     chosen_device = device
     if chosen_device == "auto":
@@ -501,11 +626,8 @@ def main() -> int:
         )
 
         download_root = None if os.path.isdir(args.model) else model_download_root()
-        model = WhisperModel(
-            args.model,
-            device=device,
-            compute_type=compute_type,
-            download_root=download_root,
+        model = load_whisper_model(
+            WhisperModel, args.model, device, compute_type, download_root
         )
 
         language = None if not args.language or args.language == "auto" else args.language
