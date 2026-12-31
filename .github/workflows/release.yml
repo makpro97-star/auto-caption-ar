@@ -213,3 +213,21 @@ jobs:
 
             البرنامج غير موقّع رقمياً، لذلك يظهر تحذير نظام التشغيل أول مرة فقط.
             التفاصيل الكاملة في ملف `INSTALL.md` داخل كل زب.
+
+  publish-models:
+    name: Publish Whisper models to models-v1 release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download models from HuggingFace and upload to models-v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/publish_models.py
