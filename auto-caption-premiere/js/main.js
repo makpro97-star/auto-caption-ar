@@ -67,6 +67,25 @@
   var os = safeRequire("os");
   var childProcess = safeRequire("child_process");
 
+  // Belt-and-braces: if a UMD script exported to Node's module instead of
+  // window (CEP --mixed-context), load it directly from the panel folder.
+  if ((!BackendSelect || !SrtUtils) && nodeRequire && path) {
+    try {
+      var locPath = decodeURIComponent(String(window.location.href || ""))
+        .replace(/^file:\/\//, "")
+        .replace(/^\/([A-Za-z]:\/)/, "$1");
+      var panelDir = path.dirname(locPath);
+      if (!BackendSelect) {
+        BackendSelect = nodeRequire(path.join(panelDir, "js", "backend-select.js"));
+      }
+      if (!SrtUtils) {
+        SrtUtils = nodeRequire(path.join(panelDir, "js", "srt-utils.js"));
+      }
+    } catch (e) {
+      nodeDiag.errors.push("umd-fallback: " + (e && e.message ? e.message : e));
+    }
+  }
+
   // Captured at load time; document.currentScript is null later.
   var ownScriptSrc = "";
   try {

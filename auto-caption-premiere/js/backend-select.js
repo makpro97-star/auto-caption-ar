@@ -7,10 +7,12 @@
  * backend/transcribe.py + system Python path is a development fallback only.
  */
 (function (root, factory) {
+  // CEP --mixed-context exposes Node globals (module/exports) AND window.
+  // Always set the window global main.js reads; also export for Node tests.
+  var api = factory();
+  root.BackendSelect = api;
   if (typeof module === "object" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.BackendSelect = factory();
+    module.exports = api;
   }
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";

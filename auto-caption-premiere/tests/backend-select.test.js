@@ -137,3 +137,26 @@ test("derives extension root from macOS location.href, rejects non-file", () => 
   assert.equal(BackendSelect.extensionRootFromLocationHref("https://example.com/index.html", "win32"), "");
   assert.equal(BackendSelect.extensionRootFromLocationHref("", "win32"), "");
 });
+
+test("mixed context (CEP): window global set even when module/exports exist", () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  for (const [file, globalName] of [
+    ["../js/backend-select.js", "BackendSelect"],
+    ["../js/srt-utils.js", "SrtUtils"]
+  ]) {
+    const code = fs.readFileSync(path.join(__dirname, file), "utf8");
+    const fakeWindow = {};
+    const fakeModule = { exports: {} };
+    const sandbox = {
+      self: fakeWindow,
+      window: fakeWindow,
+      module: fakeModule,
+      exports: fakeModule.exports,
+      console
+    };
+    vm.runInNewContext(code, sandbox);
+    assert.equal(typeof fakeWindow[globalName], "object", globalName + " on window");
+    assert.equal(fakeModule.exports, fakeWindow[globalName], globalName + " same api");
+  }
+});

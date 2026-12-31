@@ -3,10 +3,12 @@
  * Works in browser/CEP panels and Node.js test environments.
  */
 (function (root, factory) {
+  // CEP --mixed-context exposes Node globals (module/exports) AND window.
+  // Always set the window global main.js reads; also export for Node tests.
+  var api = factory();
+  root.SrtUtils = api;
   if (typeof module === "object" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.SrtUtils = factory();
+    module.exports = api;
   }
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
