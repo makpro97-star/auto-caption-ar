@@ -144,6 +144,29 @@ def run_environment_check() -> int:
 
     cuda_available = detect_cuda() if fw_installed else False
 
+    # Exercise the real decode path (FFmpeg -> float32 array) so a broken
+    # audio decoder is caught by the CI smoke test, not by the user.
+    decode_ok = False
+    decode_error = ""
+    try:
+        import struct
+        import wave as _wave
+
+        with tempfile.TemporaryDirectory() as _td:
+            _wav = os.path.join(_td, "smoke.wav")
+            with _wave.open(_wav, "wb") as _wf:
+                _wf.setnchannels(1)
+                _wf.setsampwidth(2)
+                _wf.setframerate(16000)
+                _wf.writeframes(b"".join(
+                    struct.pack("<h", int(8000 * ((i % 16) / 16 - 0.5)))
+                    for i in range(16000)
+                ))
+            _audio = decode_audio_to_float32(_wav)
+            decode_ok = bool(getattr(_audio, "size", 0) > 8000)
+    except Exception as exc:
+        decode_error = f"{type(exc).__name__}: {exc}"
+
     emit(
         "check",
         frozen=bool(getattr(sys, "frozen", False)),
@@ -155,14 +178,17 @@ def run_environment_check() -> int:
         cuda_available=cuda_available,
         ffmpeg_installed=bool(ffmpeg_path),
         ffmpeg_path=ffmpeg_path or "",
+        decode_ok=decode_ok,
+        decode_error=decode_error,
     )
-    if not fw_installed or not ffmpeg_path:
+    if not fw_installed or not ffmpeg_path or not decode_ok:
         # GitHub Actions turns this into a visible annotation, which is how
         # CI smoke-test failures get diagnosed without log access.
         print(
             "::error::backend check failed "
             f"faster_whisper={fw_installed} error={fw_error!r} "
-            f"ffmpeg={ffmpeg_path!r} frozen={bool(getattr(sys, 'frozen', False))}",
+            f"ffmpeg={ffmpeg_path!r} decode_ok={decode_ok} decode_error={decode_error!r} "
+            f"frozen={bool(getattr(sys, 'frozen', False))}",
             flush=True,
         )
     return 0
@@ -715,6 +741,63 @@ def load_whisper_model(
     raise last_exc
 
 
+def decode_audio_to_float32(audio_path: str, ffmpeg: Optional[str] = None) -> Any:
+    """Decode any audio file to a mono 16 kHz float32 numpy array via FFmpeg.
+
+    Passing a file path to faster-whisper makes it decode with PyAV, whose
+    bundled version rejects the ``metadata_errors`` kwarg faster-whisper
+    passes to ``av.open`` (TypeError on Windows release builds). Decoding
+    ourselves with the bundled FFmpeg and handing faster-whisper a numpy
+    array avoids PyAV entirely.
+    """
+    import numpy as np  # bundled with faster-whisper
+
+    if ffmpeg is None:
+        ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-i", audio_path,
+             "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
+            raise RuntimeError(
+                "تعذّر فك ترميز الصوت بـFFmpeg:\n" + "\n".join(tail)
+            )
+        return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+    # No FFmpeg: only our own extracted WAV can be read with the stdlib.
+    if audio_path.lower().endswith(".wav"):
+        import wave
+
+        with wave.open(audio_path, "rb") as wf:
+            channels, width, rate = wf.getnchannels(), wf.getsampwidth(), wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if width != 2:
+            raise RuntimeError("صيغة الصوت غير مدعومة بدون FFmpeg داخل الإضافة.")
+        audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if channels > 1:
+            audio = audio.reshape(-1, channels).mean(axis=1)
+        if rate != 16000 and audio.size:
+            idx = np.linspace(0, audio.size - 1, int(audio.size * 16000 / rate))
+            audio = np.interp(idx, np.arange(audio.size), audio).astype(np.float32)
+        if not audio.size:
+            raise RuntimeError("ملف الصوت فارغ.")
+        return audio
+
+    raise RuntimeError(
+        "FFmpeg غير متاح داخل الإضافة لفك ترميز الصوت. "
+        "أعد تثبيت الإضافة من ملف التثبيت الرسمي."
+    )
+
+
+def run_transcription(model: Any, audio_path: str, **transcribe_kwargs: Any) -> Any:
+    """Transcribe via a decoded numpy array, never a path (PyAV bug)."""
+    audio = decode_audio_to_float32(audio_path)
+    return model.transcribe(audio, **transcribe_kwargs)
+
+
 def resolve_device_and_compute(device: str, compute_type: str) -> tuple[str, str]:
     chosen_device = device
     if chosen_device == "auto":
@@ -804,8 +887,8 @@ def main() -> int:
 
         emit("status", message="جاري تحويل الصوت إلى نص...", progress=22)
 
-        segments_iter, info = model.transcribe(
-            audio_path,
+        segments_iter, info = run_transcription(
+            model, audio_path,
             language=language,
             task=args.task,
             beam_size=max(1, args.beam_size),

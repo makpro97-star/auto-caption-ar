@@ -210,3 +210,59 @@ class GithubDownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             self.assertIsNone(
                 T2.download_model_from_github("small", td, lambda *a, **k: None, opener))
+
+
+# --- Audio decode: FFmpeg -> float32 array, never PyAV (metadata_errors) ---
+import math as _math
+import struct as _struct
+import wave as _wave
+
+
+def _write_wav(path, seconds=1.0, rate=16000):
+    with _wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"".join(
+            _struct.pack("<h", int(12000 * _math.sin(2 * _math.pi * 440 * i / rate)))
+            for i in range(int(seconds * rate))
+        ))
+
+
+class DecodeTests(unittest.TestCase):
+    def test_decode_wav_to_float32_mono_16k(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as td:
+            wav = _pl.Path(td) / "a.wav"
+            _write_wav(wav, 1.0)
+            audio = T2.decode_audio_to_float32(str(wav))
+            self.assertEqual(audio.dtype, np.float32)
+            self.assertAlmostEqual(audio.size, 16000, delta=800)
+            self.assertLessEqual(float(abs(audio).max()), 1.0)
+            self.assertGreater(float(abs(audio).max()), 0.1)
+
+    def test_decode_without_ffmpeg_uses_wav_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            wav = _pl.Path(td) / "a.wav"
+            _write_wav(wav, 0.5)
+            audio = T2.decode_audio_to_float32(str(wav), ffmpeg="")
+            self.assertAlmostEqual(audio.size, 8000, delta=400)
+
+    def test_transcription_never_passes_path_metadata_errors_regression(self):
+        # Simulate faster-whisper/PyAV: path input explodes, array works.
+        class FakeModel:
+            def transcribe(self, audio, **kw):
+                if isinstance(audio, str):
+                    raise TypeError(
+                        "open() got an unexpected keyword argument 'metadata_errors'"
+                    )
+                assert kw["language"] == "ar" and kw["vad_filter"] is True
+                return iter([]), type("I", (), {"duration": audio.size / 16000})()
+
+        with tempfile.TemporaryDirectory() as td:
+            wav = _pl.Path(td) / "a.wav"
+            _write_wav(wav, 0.5)
+            segments, info = T2.run_transcription(
+                FakeModel(), str(wav), language="ar", vad_filter=True)
+            self.assertEqual(list(segments), [])
+            self.assertAlmostEqual(info.duration, 0.5, delta=0.1)
