@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -108,9 +109,8 @@ def model_download_root() -> Optional[str]:
         root = Path.home() / "Library" / "Caches" / "AutoCaptionAR" / "models"
     elif sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA")
-        if not local_app_data:
-            return None
-        root = Path(local_app_data) / "AutoCaptionAR" / "models"
+        base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
+        root = base / "AutoCaptionAR" / "models"
     else:
         root = Path.home() / ".cache" / "AutoCaptionAR" / "models"
     try:
@@ -496,6 +496,19 @@ def arabic_download_error(exc: BaseException, model_name: str) -> str:
     return f"{head}\nتشخيص: {type(exc).__name__}: {exc}"
 
 
+def _https_opener():
+    """urlopen with certifi CA bundle when available (frozen Windows builds
+    can lack a usable default CA store, silently breaking GitHub download)."""
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+    def _open(req, timeout=60):
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+    return _open
+
+
 MODELS_BASE_URL = os.environ.get(
     "AUTO_CAPTION_MODELS_URL",
     "https://github.com/makpro97-star/auto-caption-ar/releases/download/models-v1",
@@ -514,6 +527,19 @@ def _sha256_file(path: Path) -> str:
 def _download_with_resume(url: str, dest: Path, label: str, emit_fn: Any,
                           opener: Any = urllib.request.urlopen) -> None:
     """Download url to dest, resuming a .part file, emitting Arabic progress."""
+    for attempt in range(1, 4):
+        try:
+            _download_once(url, dest, label, emit_fn, opener)
+            return
+        except Exception as exc:
+            emit_fn("status", message=f"تشخيص: تنزيل {dest.name} محاولة {attempt}/3 فشلت: {type(exc).__name__}: {exc}", progress=15)
+            if attempt >= 3:
+                raise
+            time.sleep(5 * attempt)
+
+
+def _download_once(url: str, dest: Path, label: str, emit_fn: Any,
+                   opener: Any) -> None:
     part = dest.with_suffix(dest.suffix + ".part")
     existing = part.stat().st_size if part.exists() else 0
     headers = {"User-Agent": "AutoCaptionAR"}
@@ -549,24 +575,37 @@ def _download_with_resume(url: str, dest: Path, label: str, emit_fn: Any,
 
 def download_model_from_github(model_name: str, download_root: Optional[str],
                                emit_fn: Any = emit,
-                               opener: Any = urllib.request.urlopen) -> Optional[str]:
+                               opener: Any = None, sleep_fn: Any = time.sleep) -> Optional[str]:
     """Fetch model zip(s) from our GitHub models release; return local dir.
 
     Returns None when GitHub hosting is unavailable (caller falls back to
     HuggingFace). Raises ModelDownloadError on checksum mismatch.
     """
+    if opener is None:
+        opener = _https_opener()
     if model_name not in GITHUB_MODELS or not download_root:
+        emit_fn("status", message=f"تشخيص: تخطّي GitHub (نموذج={model_name}، مجلد={download_root})", progress=15)
         return None
     root = Path(download_root)
     model_dir = root / model_name
     if (model_dir / "model.bin").exists() and (model_dir / "config.json").exists():
         return str(model_dir)
-    try:
-        with opener(f"{MODELS_BASE_URL}/models-manifest.json", timeout=30) as resp:
-            manifest = json.loads(resp.read().decode("utf-8"))
-        entry = manifest["models"][model_name]
-        parts = entry["parts"]  # [{name, size, sha256}]
-    except Exception:
+    emit_fn("status", message=f"دا يجرّب تنزيل نموذج {model_name} من GitHub...", progress=15)
+    parts = None
+    last_exc = None
+    for attempt in range(1, 4):
+        try:
+            with opener(f"{MODELS_BASE_URL}/models-manifest.json", timeout=60) as resp:
+                manifest = json.loads(resp.read().decode("utf-8"))
+            parts = manifest["models"][model_name]["parts"]
+            break
+        except Exception as exc:
+            last_exc = exc
+            emit_fn("status", message=f"تشخيص: قائمة نماذج GitHub محاولة {attempt}/3 فشلت: {type(exc).__name__}: {exc}", progress=15)
+            if attempt < 3:
+                sleep_fn(5 * attempt)
+    if not parts:
+        emit_fn("status", message=f"تشخيص: GitHub غير متاح ({type(last_exc).__name__}: {last_exc})، الرجوع لـHuggingFace", progress=15)
         return None
     root.mkdir(parents=True, exist_ok=True)
     zip_path = root / f"{model_name}.zip"
@@ -610,7 +649,8 @@ def download_model_from_github(model_name: str, download_root: Optional[str],
         return str(model_dir)
     except ModelDownloadError:
         raise
-    except Exception:
+    except Exception as exc:
+        emit_fn("status", message=f"تشخيص: تنزيل GitHub فشل ({type(exc).__name__}: {exc})، الرجوع لـHuggingFace", progress=15)
         return None
     finally:
         zip_path.unlink(missing_ok=True)
