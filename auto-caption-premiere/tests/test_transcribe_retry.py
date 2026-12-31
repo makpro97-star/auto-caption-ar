@@ -266,3 +266,50 @@ class DecodeTests(unittest.TestCase):
                 FakeModel(), str(wav), language="ar", vad_filter=True)
             self.assertEqual(list(segments), [])
             self.assertAlmostEqual(info.duration, 0.5, delta=0.1)
+
+
+class CudaFallbackTests(unittest.TestCase):
+    def test_auto_without_cuda_libs_uses_cpu_int8(self):
+        self.assertEqual(
+            T.resolve_device_and_compute("auto", "auto", cuda_ok=False),
+            ("cpu", "int8"),
+        )
+
+    def test_auto_with_usable_cuda_uses_gpu(self):
+        self.assertEqual(
+            T.resolve_device_and_compute("auto", "auto", cuda_ok=True),
+            ("cuda", "float16"),
+        )
+
+    def test_cuda_libs_missing_when_loader_fails(self):
+        def loader(name):
+            raise OSError(f"{name} not found")
+
+        self.assertFalse(T.cuda_libs_loadable(loader=loader))
+
+    def test_cublas_missing_error_falls_back_to_cpu(self):
+        calls, events = [], []
+
+        def attempt(device, compute):
+            calls.append((device, compute))
+            if device == "cuda":
+                raise RuntimeError(
+                    "Library cublas64_12.dll is not found or cannot be loaded"
+                )
+            return "SEGMENTS"
+
+        result, device, compute = T.run_with_cpu_fallback(
+            attempt, "cuda", "float16",
+            emit_fn=lambda ev, **p: events.append(p.get("message", "")),
+        )
+        self.assertEqual((result, device, compute), ("SEGMENTS", "cpu", "int8"))
+        self.assertEqual(calls, [("cuda", "float16"), ("cpu", "int8")])
+        self.assertTrue(any("المعالج" in m for m in events))
+
+    def test_non_cuda_error_does_not_fall_back(self):
+        def attempt(device, compute):
+            raise ValueError("bad audio")
+
+        with self.assertRaises(ValueError):
+            T.run_with_cpu_fallback(attempt, "cuda", "float16",
+                                    emit_fn=lambda *a, **k: None)

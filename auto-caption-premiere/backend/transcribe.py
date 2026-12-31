@@ -121,12 +121,90 @@ def model_download_root() -> Optional[str]:
 
 
 def detect_cuda() -> bool:
+    """True when an NVIDIA GPU is visible (libs may still be missing)."""
     try:
         import ctranslate2  # type: ignore
 
         return ctranslate2.get_cuda_device_count() > 0
     except Exception:
         return False
+
+
+def _add_cuda_dll_directories() -> None:
+    """Expose pip-installed NVIDIA libs / CUDA toolkit to the DLL loader."""
+    if sys.platform != "win32" or not hasattr(os, "add_dll_directory"):
+        return
+    candidates: List[Path] = []
+    cuda_path = os.environ.get("CUDA_PATH")
+    if cuda_path:
+        candidates.append(Path(cuda_path) / "bin")
+    try:
+        import site
+
+        for base in site.getsitepackages() + [site.getusersitepackages()]:
+            nvidia = Path(base) / "nvidia"
+            if nvidia.is_dir():
+                candidates.extend(sorted(nvidia.glob("*/bin")))
+    except Exception:
+        pass
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass))
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent)
+    for candidate in candidates:
+        try:
+            if candidate.is_dir():
+                os.add_dll_directory(str(candidate))
+        except OSError:
+            pass
+
+
+def cuda_libs_loadable(loader: Any = None) -> bool:
+    """True only if cuBLAS *and* cuDNN actually load on this machine.
+
+    An NVIDIA GPU alone is not enough: ctranslate2 needs cublas64_12.dll
+    and cudnn64_9.dll, which we deliberately do not bundle (multi-GB).
+    Without them CUDA model load dies with a raw DLL error, so auto mode
+    must stay on CPU.
+    """
+    if loader is None:
+        import ctypes
+
+        _add_cuda_dll_directories()
+        loader = ctypes.WinDLL if sys.platform == "win32" else ctypes.CDLL
+    if sys.platform == "win32":
+        groups = (("cublas64_12.dll",), ("cudnn64_9.dll", "cudnn64_8.dll"))
+    elif sys.platform.startswith("linux"):
+        groups = (("libcublas.so.12",), ("libcudnn.so.9", "libcudnn.so.8"))
+    else:
+        return False
+    for names in groups:
+        for name in names:
+            try:
+                loader(name)
+                break
+            except Exception:
+                continue
+        else:
+            return False
+    return True
+
+
+def cuda_usable() -> bool:
+    """GPU present AND CUDA libraries loadable: safe to choose CUDA."""
+    return detect_cuda() and cuda_libs_loadable()
+
+
+_CUDA_ERROR_MARKERS = (
+    "cublas", "cudnn", "cuda", "cudart", "nvrtc",
+    ".dll is not found", "cannot be loaded",
+)
+
+
+def is_cuda_runtime_error(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in text for marker in _CUDA_ERROR_MARKERS)
 
 
 def run_environment_check() -> int:
@@ -167,6 +245,38 @@ def run_environment_check() -> int:
     except Exception as exc:
         decode_error = f"{type(exc).__name__}: {exc}"
 
+    # In CI only (never on a user's install check): exercise the real CPU
+    # transcription path end to end with the tiny model, so device/library
+    # failures are caught by the build, not by the user.
+    cpu_transcribe_ok: Optional[bool] = None
+    cpu_transcribe_error = ""
+    if os.environ.get("CI") and fw_installed and decode_ok:
+        try:
+            import struct
+            import wave as _wave
+
+            from faster_whisper import WhisperModel  # type: ignore
+
+            with tempfile.TemporaryDirectory() as _td:
+                _wav = os.path.join(_td, "smoke.wav")
+                with _wave.open(_wav, "wb") as _wf:
+                    _wf.setnchannels(1)
+                    _wf.setsampwidth(2)
+                    _wf.setframerate(16000)
+                    _wf.writeframes(b"\x00\x00" * 16000)
+                _model = load_whisper_model(
+                    WhisperModel, "tiny", "cpu", "int8", _td
+                )
+                _segments, _info = run_transcription(
+                    _model, _wav, language="ar", beam_size=1,
+                    word_timestamps=False,
+                )
+                list(_segments)  # consume: lazy errors surface here
+            cpu_transcribe_ok = True
+        except Exception as exc:
+            cpu_transcribe_ok = False
+            cpu_transcribe_error = f"{type(exc).__name__}: {exc}"
+
     emit(
         "check",
         frozen=bool(getattr(sys, "frozen", False)),
@@ -176,11 +286,21 @@ def run_environment_check() -> int:
         faster_whisper_version=fw_version,
         faster_whisper_error=fw_error,
         cuda_available=cuda_available,
+        cuda_libs_ok=cuda_libs_loadable() if cuda_available else False,
         ffmpeg_installed=bool(ffmpeg_path),
         ffmpeg_path=ffmpeg_path or "",
         decode_ok=decode_ok,
         decode_error=decode_error,
+        cpu_transcribe_ok=cpu_transcribe_ok,
+        cpu_transcribe_error=cpu_transcribe_error,
     )
+    if cpu_transcribe_ok is False:
+        print(
+            "::error::CPU transcription smoke failed "
+            f"error={cpu_transcribe_error!r}",
+            flush=True,
+        )
+        return 1
     if not fw_installed or not ffmpeg_path or not decode_ok:
         # GitHub Actions turns this into a visible annotation, which is how
         # CI smoke-test failures get diagnosed without log access.
@@ -798,16 +918,50 @@ def run_transcription(model: Any, audio_path: str, **transcribe_kwargs: Any) -> 
     return model.transcribe(audio, **transcribe_kwargs)
 
 
-def resolve_device_and_compute(device: str, compute_type: str) -> tuple[str, str]:
+def resolve_device_and_compute(
+    device: str, compute_type: str, cuda_ok: Optional[bool] = None
+) -> tuple[str, str]:
     chosen_device = device
     if chosen_device == "auto":
-        chosen_device = "cuda" if detect_cuda() else "cpu"
+        # GPU alone is not enough: without loadable cuBLAS/cuDNN the CUDA
+        # path dies on a missing DLL, so auto stays on CPU int8.
+        if cuda_ok is None:
+            cuda_ok = cuda_usable()
+        chosen_device = "cuda" if cuda_ok else "cpu"
 
     chosen_compute = compute_type
     if chosen_compute == "auto":
         chosen_compute = "float16" if chosen_device == "cuda" else "int8"
 
     return chosen_device, chosen_compute
+
+
+def run_with_cpu_fallback(
+    attempt_fn: Any,
+    device: str,
+    compute_type: str,
+    emit_fn: Any = emit,
+) -> tuple[Any, str, str]:
+    """Run attempt_fn(device, compute); on any CUDA failure retry on CPU.
+
+    Covers model load and transcription (segments are consumed inside
+    attempt_fn, so a lazy-generator CUDA error is caught here too).
+    The user sees an Arabic status line, never a raw DLL error.
+    """
+    try:
+        return attempt_fn(device, compute_type), device, compute_type
+    except Exception as exc:
+        if device != "cuda" or not is_cuda_runtime_error(exc):
+            raise
+        emit_fn(
+            "status",
+            message=(
+                "مكتبات كرت الشاشة (CUDA) غير متوفرة على هذا الجهاز، "
+                "راح أكمّل على المعالج (CPU) تلقائياً بدون أي تثبيت إضافي..."
+            ),
+            progress=15,
+        )
+        return attempt_fn("cpu", "int8"), "cpu", "int8"
 
 
 def main() -> int:
@@ -870,82 +1024,95 @@ def main() -> int:
             audio_path = extract_single_clip_wav(args.input, temp_wav, args.start, args.duration)
 
         device, compute_type = resolve_device_and_compute(args.device, args.compute_type)
-        emit(
-            "status",
-            message=f"جاري تحميل نموذج {args.model} ({device.upper()} / {compute_type})...",
-            progress=15,
-        )
-
         download_root = None if os.path.isdir(args.model) else model_download_root()
-        model = load_whisper_model(
-            WhisperModel, args.model, device, compute_type, download_root
-        )
-
         language = None if not args.language or args.language == "auto" else args.language
         initial_prompt = args.prompt.strip() or None
         word_timestamps = not args.no_word_timestamps
 
-        emit("status", message="جاري تحويل الصوت إلى نص...", progress=22)
+        def attempt(dev: str, comp: str) -> Dict[str, Any]:
+            """Load + transcribe fully buffered, so a CUDA failure at any
+            point can fall back to CPU without duplicate captions."""
+            emit(
+                "status",
+                message=f"جاري تحميل نموذج {args.model} ({dev.upper()} / {comp})...",
+                progress=15,
+            )
+            model = load_whisper_model(
+                WhisperModel, args.model, dev, comp, download_root
+            )
+            emit("status", message="جاري تحويل الصوت إلى نص...", progress=22)
+            segments_iter, info = run_transcription(
+                model, audio_path,
+                language=language,
+                task=args.task,
+                beam_size=max(1, args.beam_size),
+                vad_filter=bool(args.vad),
+                vad_parameters={"min_silence_duration_ms": 400} if args.vad else None,
+                initial_prompt=initial_prompt,
+                word_timestamps=word_timestamps,
+                condition_on_previous_text=True,
+            )
+            duration = float(getattr(info, "duration", 0.0) or 0.0)
+            collected: List[Dict[str, Any]] = []
+            for idx, seg in enumerate(segments_iter, start=1):
+                seg_start = round(float(seg.start) + time_offset, 3)
+                seg_end = round(float(seg.end) + time_offset, 3)
+                seg_text = (seg.text or "").strip()
+                if not seg_text:
+                    continue
+                words_list: List[Dict[str, Any]] = []
+                if word_timestamps and getattr(seg, "words", None):
+                    for w in seg.words:
+                        w_text = (getattr(w, "word", "") or "").strip()
+                        if not w_text:
+                            continue
+                        words_list.append(
+                            {
+                                "word": w_text,
+                                "start": round(float(w.start) + time_offset, 3),
+                                "end": round(float(w.end) + time_offset, 3),
+                            }
+                        )
+                collected.append(
+                    {
+                        "id": idx,
+                        "start": seg_start,
+                        "end": max(seg_start + 0.1, seg_end),
+                        "text": seg_text,
+                        "words": words_list,
+                    }
+                )
+                if duration > 0:
+                    pct = min(98, 22 + int(round((float(seg.end) / duration) * 76)))
+                    emit("status", message="جاري تحويل الصوت إلى نص...", progress=pct)
+            return {
+                "segments": collected,
+                "duration": duration,
+                "language": getattr(info, "language", language or "auto"),
+                "language_probability": float(
+                    getattr(info, "language_probability", 0.0) or 0.0
+                ),
+            }
 
-        segments_iter, info = run_transcription(
-            model, audio_path,
-            language=language,
-            task=args.task,
-            beam_size=max(1, args.beam_size),
-            vad_filter=bool(args.vad),
-            vad_parameters={"min_silence_duration_ms": 400} if args.vad else None,
-            initial_prompt=initial_prompt,
-            word_timestamps=word_timestamps,
-            condition_on_previous_text=True,
+        result, device, compute_type = run_with_cpu_fallback(
+            attempt, device, compute_type
         )
-
-        duration = float(getattr(info, "duration", 0.0) or 0.0)
-        detected_lang = getattr(info, "language", language or "auto")
-        detected_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+        collected_segments = result["segments"]
+        duration = result["duration"]
+        detected_lang = result["language"]
 
         emit(
             "meta",
             language=detected_lang,
-            language_probability=round(detected_prob, 3),
+            language_probability=round(result["language_probability"], 3),
             duration=round(duration, 3),
             device=device,
             compute_type=compute_type,
         )
-
-        collected_segments: List[Dict[str, Any]] = []
-        for idx, seg in enumerate(segments_iter, start=1):
-            seg_start = round(float(seg.start) + time_offset, 3)
-            seg_end = round(float(seg.end) + time_offset, 3)
-            seg_text = (seg.text or "").strip()
-            if not seg_text:
-                continue
-
-            words_list: List[Dict[str, Any]] = []
-            if word_timestamps and getattr(seg, "words", None):
-                for w in seg.words:
-                    w_text = (getattr(w, "word", "") or "").strip()
-                    if not w_text:
-                        continue
-                    words_list.append(
-                        {
-                            "word": w_text,
-                            "start": round(float(w.start) + time_offset, 3),
-                            "end": round(float(w.end) + time_offset, 3),
-                        }
-                    )
-
-            seg_obj = {
-                "id": idx,
-                "start": seg_start,
-                "end": max(seg_start + 0.1, seg_end),
-                "text": seg_text,
-                "words": words_list,
-            }
-            collected_segments.append(seg_obj)
-
-            pct = 22
+        for seg_obj in collected_segments:
+            pct = 98
             if duration > 0:
-                pct = min(98, 22 + int(round((float(seg.end) / duration) * 76)))
+                pct = min(98, 22 + int(round(((seg_obj["end"] - time_offset) / duration) * 76)))
             emit("segment", segment=seg_obj, progress=pct)
 
         emit(
@@ -960,7 +1127,17 @@ def main() -> int:
         emit("error", message="تم إلغاء العملية.")
         return 130
     except Exception as exc:
-        emit("error", message=str(exc))
+        if is_cuda_runtime_error(exc):
+            emit(
+                "error",
+                message=(
+                    "تعذّر استخدام كرت الشاشة (مكتبات CUDA غير متوفرة)، "
+                    "وتعذّر الإكمال على المعالج أيضاً. جرّب اختيار CPU "
+                    "من الإعدادات أو أعد المحاولة."
+                ),
+            )
+        else:
+            emit("error", message=str(exc))
         return 1
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
