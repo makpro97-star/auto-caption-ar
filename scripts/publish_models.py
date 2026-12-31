@@ -61,8 +61,11 @@ def get_or_create_release():
 
 
 def download_hf(repo, filename, dest: Path):
-    url = f"https://huggingface.co/{repo}/resolve/main/{filename}"
-    for attempt in range(1, 8):
+    # Alternate the official host with the hf-mirror CDN: CI runner IPs are
+    # frequently 429 rate-limited by huggingface.co after the first models.
+    hosts = ["huggingface.co", "hf-mirror.com"]
+    for attempt in range(1, 9):
+        url = f"https://{hosts[(attempt - 1) % 2]}/{repo}/resolve/main/{filename}"
         try:
             existing = dest.stat().st_size if dest.exists() else 0
             req = urllib.request.Request(url, headers={"User-Agent": "AutoCaptionAR-CI"})
@@ -75,9 +78,9 @@ def download_hf(repo, filename, dest: Path):
                         f.write(chunk)
             return
         except Exception as exc:
-            wait = min(120, 10 * 2 ** (attempt - 1))
+            wait = min(60, 5 * 2 ** (attempt - 1))
             print(f"::warning::HF download {repo}/{filename} attempt {attempt} failed: {exc}; retry in {wait}s", flush=True)
-            if attempt == 7:
+            if attempt == 8:
                 raise
             time.sleep(wait)
 
