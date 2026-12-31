@@ -127,7 +127,8 @@
       prompt: "",
       eprPath: "",
       editorDir: "rtl",
-      captionStyle: "progressive",
+      captionStyle: "phrase",
+      captionStyleVersion: 2,
       maxWords: 7,
       maxChars: 38,
       maxLines: 2,
@@ -150,6 +151,11 @@
             base[k] = parsed[k];
           }
         });
+        // 1.2.1: phrase style is the new default; migrate old saved default once.
+        if (parsed.captionStyleVersion !== 2) {
+          base.captionStyle = "phrase";
+          base.captionStyleVersion = 2;
+        }
       }
     } catch (e) {}
     return base;
@@ -522,7 +528,7 @@
     var s = state.settings;
     els.languageSelect.value = s.language;
     els.modelSelect.value = s.model;
-    if (els.captionStyleSelect) els.captionStyleSelect.value = s.captionStyle === "sentence" ? "sentence" : "progressive";
+    if (els.captionStyleSelect) els.captionStyleSelect.value = ["phrase", "progressive", "sentence"].indexOf(s.captionStyle) >= 0 ? s.captionStyle : "phrase";
     els.pythonPathInput.value = s.pythonPath;
     els.deviceSelect.value = s.device;
     els.computeSelect.value = s.computeType;
@@ -544,7 +550,7 @@
   function readSettingsFromUI() {
     state.settings.language = els.languageSelect.value;
     state.settings.model = els.modelSelect.value;
-    if (els.captionStyleSelect) state.settings.captionStyle = els.captionStyleSelect.value === "sentence" ? "sentence" : "progressive";
+    if (els.captionStyleSelect) state.settings.captionStyle = ["phrase", "progressive", "sentence"].indexOf(els.captionStyleSelect.value) >= 0 ? els.captionStyleSelect.value : "phrase";
     state.settings.pythonPath = els.pythonPathInput.value.trim();
     state.settings.device = els.deviceSelect.value;
     state.settings.computeType = els.computeSelect.value;

@@ -141,3 +141,37 @@ test("progressive splits long sentences into phrases first", () => {
     if (i) assert.ok(cues[i].start >= cues[i-1].end);
   }
 });
+
+test("phrase style emits short phrase chunks alone like the reference", () => {
+  const seq = [
+    ["استاذ",0,0.4],["مصطفى",0.45,0.9],
+    ["اشتريت",1.4,1.8],["سيارة",1.85,2.2],["قبل",2.25,2.5],["سنة",2.55,2.9],
+    ["وهسه",3.0,3.3],["انحجزت",3.35,3.9],
+    ["ليش؟",4.4,4.8],
+    ["خاف",5.3,5.6],["ما",5.65,5.8],["محولها",5.85,6.3],["باسمك؟",6.35,6.9],
+    ["بس",7.4,7.6],["عندي",7.65,7.95],["مكاتبة",8.0,8.5],["بيها",8.55,8.9],
+    ["المكاتبة",9.4,9.9],["وفق",9.95,10.2],["القانون",10.25,10.8],
+    ["عقد",11.3,11.6],["باطل",11.65,12.1],
+    ["مطلوب",12.6,13.2]
+  ];
+  const words = seq.map(([word,start,end]) => ({word,start,end}));
+  const cues = SrtUtils.regroupWordsToCaptions(words, { style: "phrase", maxWordsPerCue: 7 });
+  assert.deepEqual(cues.map(c => c.text), [
+    "استاذ مصطفى","اشتريت سيارة قبل سنة","وهسه انحجزت","ليش؟",
+    "خاف ما محولها باسمك؟","بس عندي مكاتبة بيها","المكاتبة وفق القانون","عقد باطل","مطلوب"
+  ]);
+  for (let i = 0; i < cues.length; i++) {
+    assert.ok(cues[i].end > cues[i].start, "positive duration");
+    assert.ok(cues[i].text.split(" ").length <= 5);
+    if (i) assert.ok(cues[i].start >= cues[i-1].end, "no overlap");
+  }
+  // not cumulative: second cue does not contain first phrase
+  assert.ok(!cues[1].text.includes("مصطفى"));
+});
+
+test("phrase style caps at 5 words without pauses", () => {
+  const words = Array.from({length: 12}, (_, i) => ({ word: "كلمة" + i, start: i * 0.3, end: i * 0.3 + 0.25 }));
+  const cues = SrtUtils.regroupWordsToCaptions(words, { style: "phrase" });
+  assert.ok(cues.every(c => c.text.split(" ").length <= 5));
+  assert.equal(cues.map(c => c.text).join(" "), words.map(w => w.word).join(" "));
+});

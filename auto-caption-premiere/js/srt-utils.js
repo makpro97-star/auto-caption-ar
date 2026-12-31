@@ -244,6 +244,13 @@
     var maxGapSec = typeof opts.maxGapSec === "number" ? opts.maxGapSec : 0.75;
     var maxDurationSec = typeof opts.maxDurationSec === "number" ? opts.maxDurationSec : 5.5;
     var progressive = opts.style === "progressive" || opts.progressive === true;
+    var phrase = opts.style === "phrase";
+    if (phrase) {
+      // Reference style: short phrase chunks shown alone, synced to speech.
+      maxWords = Math.min(maxWords, 5);
+      if (typeof opts.maxGapSec !== "number") maxGapSec = 0.35;
+      if (typeof opts.maxDurationSec !== "number") maxDurationSec = 2.6;
+    }
 
     var cleanWords = (Array.isArray(words) ? words : []).filter(function (w) {
       return w && String(w.word || "").trim().length > 0;
@@ -323,14 +330,23 @@
           " " +
           wText;
         var projectedDuration = clampNonNeg(w.end) - clampNonNeg(bucket[0].start);
-        var prevEndedSentence = /[.؟!?؛]$/.test(String(prev.word).trim());
+        var prevEndedSentence = /[.؟!?؛،]$/.test(String(prev.word).trim());
+        var bareNext = wText.replace(/[.؟!?؛،:]+$/, "");
+        var phraseBreak = false;
+        if (phrase && bucket.length >= 2) {
+          // New clause/question/conjunction starts a fresh short phrase.
+          if (/^(بس|لكن|يعني|ليش|شلون|شنو|وين|منو|متى|وهسه|وبعدين|وبعدها|وبعد)$/.test(bareNext)) phraseBreak = true;
+          else if (bucket.length >= 3 && /^و[^\s]{2,}$/.test(bareNext)) phraseBreak = true;
+          else if (bucket.length >= 4 && gap > 0.12) phraseBreak = true;
+        }
 
         if (
           gap > maxGapSec ||
           bucket.length >= maxWords ||
           projectedText.length > maxCharsTotal ||
           projectedDuration > maxDurationSec ||
-          prevEndedSentence
+          prevEndedSentence ||
+          phraseBreak
         ) {
           flush();
         }
@@ -338,6 +354,20 @@
       bucket.push(w);
     }
     flush();
+
+    if (phrase) {
+      // Each phrase stays until the next phrase (capped after long pauses),
+      // never overlapping, with a minimum readable duration.
+      for (var c = 0; c < cues.length; c++) {
+        var nextStart = c < cues.length - 1 ? cues[c + 1].start : null;
+        var desired = Math.max(cues[c].end, cues[c].start + 0.35);
+        if (nextStart !== null) {
+          desired = Math.min(Math.max(desired, Math.min(nextStart, cues[c].end + 0.5)), nextStart);
+          if (desired <= cues[c].start) desired = Math.min(nextStart, cues[c].start + 0.1);
+        }
+        cues[c].end = Number(desired.toFixed(3));
+      }
+    }
 
     return cues;
   }
