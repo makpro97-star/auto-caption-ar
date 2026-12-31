@@ -21,7 +21,10 @@ from pathlib import Path
 REPO = os.environ.get("GITHUB_REPOSITORY", "makpro97-star/auto-caption-ar")
 TOKEN = os.environ["GITHUB_TOKEN"]
 TAG = "models-v1"
-SPLIT_BYTES = 1_900_000_000
+# GitHub's asset-upload API returns 400 for ~1.5 GB single assets from CI
+# (small at 486 MB worked; medium/turbo/large parts did not), so split every
+# model into <=450 MB parts. The backend reassembles parts from the manifest.
+SPLIT_BYTES = 450_000_000
 MODELS = {
     "tiny": ("Systran/faster-whisper-tiny", ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"]),
     "base": ("Systran/faster-whisper-base", ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"]),
