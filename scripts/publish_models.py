@@ -32,7 +32,7 @@ MODELS = {
 }
 
 
-def api(method, url, data=None, headers=None, raw=False):
+def api(method, url, data=None, headers=None, raw=False, timeout=120):
     req = urllib.request.Request(url, method=method)
     req.add_header("Authorization", f"Bearer {TOKEN}")
     req.add_header("Accept", "application/vnd.github+json")
@@ -41,7 +41,7 @@ def api(method, url, data=None, headers=None, raw=False):
     body = data if raw else (json.dumps(data).encode() if data is not None else None)
     if body is not None and not raw:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, data=body, timeout=120) as resp:
+    with urllib.request.urlopen(req, data=body, timeout=timeout) as resp:
         return json.loads(resp.read() or b"{}")
 
 
@@ -94,10 +94,30 @@ def upload_asset(release, path: Path, existing):
     if path.name in existing:
         api("DELETE", f"https://api.github.com/repos/{REPO}/releases/assets/{existing[path.name]}")
     url = release["upload_url"].replace("{?name,label}", f"?name={path.name}")
-    print(f"uploading {path.name} ({path.stat().st_size/1e6:.0f} MB)", flush=True)
-    with open(path, "rb") as f:
-        api("POST", url, data=f.read(), raw=True,
-            headers={"Content-Type": "application/octet-stream"})
+    size = path.stat().st_size
+    print(f"uploading {path.name} ({size/1e6:.0f} MB)", flush=True)
+    for attempt in range(1, 4):
+        try:
+            # Stream from disk (no whole-file read) with a long timeout:
+            # medium/large assets are 1.5-1.9 GB and outlive a 120s limit.
+            with open(path, "rb") as f:
+                api("POST", url, data=f, raw=True, timeout=1800,
+                    headers={"Content-Type": "application/octet-stream",
+                             "Content-Length": str(size)})
+            return
+        except Exception as exc:
+            print(f"::warning::upload {path.name} attempt {attempt} failed: {exc}", flush=True)
+            if attempt == 3:
+                raise
+            time.sleep(20 * attempt)
+            # A failed attempt may have created a partial asset; remove it.
+            try:
+                fresh = get_or_create_release()
+                for a in fresh.get("assets", []):
+                    if a["name"] == path.name:
+                        api("DELETE", f"https://api.github.com/repos/{REPO}/releases/assets/{a['id']}")
+            except Exception:
+                pass
 
 
 def main():
@@ -106,6 +126,7 @@ def main():
     release = get_or_create_release()
     existing = {a["name"]: a["id"] for a in release.get("assets", [])}
     manifest = {"models": {}}
+    failures = []
     # Recover manifest entries for already-published models from the old manifest
     if "models-manifest.json" in existing:
         try:
@@ -117,58 +138,67 @@ def main():
             print(f"::warning::old manifest unreadable: {exc}", flush=True)
 
     for model, (repo, files) in MODELS.items():
-        entry = manifest["models"].get(model)
-        if entry and all(p["name"] in existing for p in entry["parts"]):
-            print(f"{model}: already published, skipping", flush=True)
-            continue
-        print(f"=== {model} from {repo}", flush=True)
-        model_dir = work / model
-        model_dir.mkdir(exist_ok=True)
-        for filename in files:
-            dest = model_dir / filename
-            if not dest.exists() or dest.stat().st_size == 0:
-                download_hf(repo, filename, dest)
-        zip_path = work / f"{model}.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:
+        try:
+            entry = manifest["models"].get(model)
+            if entry and all(p["name"] in existing for p in entry["parts"]):
+                print(f"{model}: already published, skipping", flush=True)
+                continue
+            print(f"=== {model} from {repo}", flush=True)
+            model_dir = work / model
+            model_dir.mkdir(exist_ok=True)
             for filename in files:
-                z.write(model_dir / filename, f"{model}/{filename}")
-        for filename in files:
-            (model_dir / filename).unlink()
-        parts = []
-        if zip_path.stat().st_size <= SPLIT_BYTES:
-            parts = [zip_path]
-        else:
-            idx = 1
-            with open(zip_path, "rb") as f:
-                while True:
-                    part = work / f"{model}.zip.{idx:03d}"
-                    written = 0
-                    with open(part, "wb") as out:
-                        while written < SPLIT_BYTES:
-                            chunk = f.read(min(1024 * 1024, SPLIT_BYTES - written))
-                            if not chunk:
-                                break
-                            out.write(chunk)
-                            written += len(chunk)
-                    if written == 0:
-                        part.unlink()
-                        break
-                    parts.append(part)
-                    idx += 1
-            zip_path.unlink()
-        manifest["models"][model] = {"parts": [
-            {"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)} for p in parts
-        ]}
-        for part in parts:
-            upload_asset(release, part, existing)
-            part.unlink()
-        # Refresh manifest after each model so partial progress is usable
-        manifest_path = work / "models-manifest.json"
-        manifest_path.write_text(json.dumps(manifest, indent=1))
-        release = get_or_create_release()
-        existing = {a["name"]: a["id"] for a in release.get("assets", [])}
-        upload_asset(release, manifest_path, existing)
+                dest = model_dir / filename
+                if not dest.exists() or dest.stat().st_size == 0:
+                    download_hf(repo, filename, dest)
+            zip_path = work / f"{model}.zip"
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:
+                for filename in files:
+                    z.write(model_dir / filename, f"{model}/{filename}")
+            for filename in files:
+                (model_dir / filename).unlink()
+            parts = []
+            if zip_path.stat().st_size <= SPLIT_BYTES:
+                parts = [zip_path]
+            else:
+                idx = 1
+                with open(zip_path, "rb") as f:
+                    while True:
+                        part = work / f"{model}.zip.{idx:03d}"
+                        written = 0
+                        with open(part, "wb") as out:
+                            while written < SPLIT_BYTES:
+                                chunk = f.read(min(1024 * 1024, SPLIT_BYTES - written))
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                                written += len(chunk)
+                        if written == 0:
+                            part.unlink()
+                            break
+                        parts.append(part)
+                        idx += 1
+                zip_path.unlink()
+            manifest["models"][model] = {"parts": [
+                {"name": p.name, "size": p.stat().st_size, "sha256": sha256(p)} for p in parts
+            ]}
+            for part in parts:
+                upload_asset(release, part, existing)
+                part.unlink()
+            # Refresh manifest after each model so partial progress is usable
+            manifest_path = work / "models-manifest.json"
+            manifest_path.write_text(json.dumps(manifest, indent=1))
+            release = get_or_create_release()
+            existing = {a["name"]: a["id"] for a in release.get("assets", [])}
+            upload_asset(release, manifest_path, existing)
+        except Exception as exc:
+            print(f"::error::{model} failed: {exc}", flush=True)
+            manifest["models"].pop(model, None)
+            failures.append(model)
     print("models release complete:", json.dumps(manifest)[:500], flush=True)
+    if failures:
+        print("::error::failed models:", ", ".join(failures), flush=True)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
