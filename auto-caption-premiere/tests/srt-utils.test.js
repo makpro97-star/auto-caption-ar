@@ -98,3 +98,46 @@ test("mergeCaptions, shiftCaptions, and normalizeArabicSpacing", () => {
 
   assert.equal(SrtUtils.normalizeArabicSpacing("هلا   ،شلونك ؟ تمام !"), "هلا، شلونك؟ تمام!");
 });
+
+test("progressive style emits cumulative cues synced to each word", () => {
+  const words = [
+    { word: "هلا", start: 0.0, end: 0.4 },
+    { word: "شباب", start: 0.45, end: 0.9 },
+    { word: "شلونكم؟", start: 0.95, end: 1.5 }
+  ];
+  const cues = SrtUtils.regroupWordsToCaptions(words, { style: "progressive", maxWordsPerCue: 7 });
+  assert.deepEqual(cues.map(c => c.text), ["هلا", "هلا شباب", "هلا شباب شلونكم؟"]);
+  assert.deepEqual(cues.map(c => [c.start, c.end]), [[0, 0.45], [0.45, 0.95], [0.95, 1.5]]);
+  for (let i = 1; i < cues.length; i++) assert.ok(cues[i].start >= cues[i-1].end);
+  const srt = SrtUtils.buildSrt(cues, { addRtlMarks: true });
+  assert.ok(srt.includes("هلا شباب شلونكم؟"));
+});
+
+test("progressive falls back to whole sentence without word timestamps; sentence style unchanged", () => {
+  const noTimes = [
+    { word: "هلا", start: NaN, end: NaN },
+    { word: "شباب", start: NaN, end: NaN }
+  ];
+  const cues = SrtUtils.regroupWordsToCaptions(noTimes, { style: "progressive" });
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].text, "هلا شباب");
+  const words = [
+    { word: "هلا", start: 0, end: 0.4 },
+    { word: "شباب", start: 0.45, end: 0.9 }
+  ];
+  const whole = SrtUtils.regroupWordsToCaptions(words, { style: "sentence" });
+  assert.equal(whole.length, 1);
+  assert.equal(whole[0].text, "هلا شباب");
+});
+
+test("progressive splits long sentences into phrases first", () => {
+  const words = Array.from({length: 10}, (_, i) => ({ word: "كلمة" + i, start: i * 0.5, end: i * 0.5 + 0.4 }));
+  const cues = SrtUtils.regroupWordsToCaptions(words, { style: "progressive", maxWordsPerCue: 4, maxCharsPerLine: 80 });
+  // phrases of 4,4,2 words -> 4+4+2 cumulative cues, none exceeds 4 words
+  assert.equal(cues.length, 10);
+  assert.ok(cues.every(c => c.text.split(" ").length <= 4));
+  for (let i = 0; i < cues.length; i++) {
+    assert.ok(cues[i].end > cues[i].start);
+    if (i) assert.ok(cues[i].start >= cues[i-1].end);
+  }
+});

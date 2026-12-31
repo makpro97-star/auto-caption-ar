@@ -127,6 +127,7 @@
       prompt: "",
       eprPath: "",
       editorDir: "rtl",
+      captionStyle: "progressive",
       maxWords: 7,
       maxChars: 38,
       maxLines: 2,
@@ -199,7 +200,7 @@
       "sourceBody", "btnToggleSource", "sourceModeGroup",
       "seqOptions", "fileOptions", "audioTrackSelect", "useInOutCheck",
       "manualFilePath", "btnPickFile", "browserFileInput",
-      "languageSelect", "modelSelect",
+      "languageSelect", "modelSelect", "captionStyleSelect",
       "btnTranscribe", "btnCancel",
       "progressWrap", "progressLabel", "progressPct", "progressFill",
       "btnOpenSrt", "btnAddCue", "btnUndo", "btnRedo",
@@ -521,6 +522,7 @@
     var s = state.settings;
     els.languageSelect.value = s.language;
     els.modelSelect.value = s.model;
+    if (els.captionStyleSelect) els.captionStyleSelect.value = s.captionStyle === "sentence" ? "sentence" : "progressive";
     els.pythonPathInput.value = s.pythonPath;
     els.deviceSelect.value = s.device;
     els.computeSelect.value = s.computeType;
@@ -542,6 +544,7 @@
   function readSettingsFromUI() {
     state.settings.language = els.languageSelect.value;
     state.settings.model = els.modelSelect.value;
+    if (els.captionStyleSelect) state.settings.captionStyle = els.captionStyleSelect.value === "sentence" ? "sentence" : "progressive";
     state.settings.pythonPath = els.pythonPathInput.value.trim();
     state.settings.device = els.deviceSelect.value;
     state.settings.computeType = els.computeSelect.value;
@@ -1261,7 +1264,8 @@
         state.captions = SrtUtils.regroupWordsToCaptions(state.rawWords, {
           maxWordsPerCue: state.settings.maxWords,
           maxCharsPerLine: state.settings.maxChars,
-          maxLines: state.settings.maxLines
+          maxLines: state.settings.maxLines,
+          style: state.settings.captionStyle
         });
       } else if (doneData && Array.isArray(doneData.segments)) {
         state.captions = SrtUtils.reindexCaptions(doneData.segments);
@@ -1638,7 +1642,8 @@
         state.captions = SrtUtils.regroupWordsToCaptions(state.rawWords, {
           maxWordsPerCue: state.settings.maxWords,
           maxCharsPerLine: state.settings.maxChars,
-          maxLines: state.settings.maxLines
+          maxLines: state.settings.maxLines,
+          style: state.settings.captionStyle
         });
       } else {
         state.captions.forEach(function (c) {

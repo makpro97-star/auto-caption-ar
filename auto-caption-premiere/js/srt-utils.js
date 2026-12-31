@@ -243,6 +243,7 @@
     var maxCharsTotal = maxCharsPerLine * maxLines;
     var maxGapSec = typeof opts.maxGapSec === "number" ? opts.maxGapSec : 0.75;
     var maxDurationSec = typeof opts.maxDurationSec === "number" ? opts.maxDurationSec : 5.5;
+    var progressive = opts.style === "progressive" || opts.progressive === true;
 
     var cleanWords = (Array.isArray(words) ? words : []).filter(function (w) {
       return w && String(w.word || "").trim().length > 0;
@@ -259,20 +260,50 @@
       if (!bucket.length) {
         return;
       }
-      var joined = bucket
+      var joined = normalizeArabicSpacing(bucket
         .map(function (w) {
           return String(w.word).trim();
         })
-        .join(" ");
+        .join(" "));
       var start = Number(clampNonNeg(bucket[0].start).toFixed(3));
       var end = Number(Math.max(start + 0.15, clampNonNeg(bucket[bucket.length - 1].end)).toFixed(3));
-      cues.push({
-        id: nextId++,
-        start: start,
-        end: end,
-        text: wrapLines(joined, maxCharsPerLine, maxLines),
-        words: bucket.slice()
+      var hasWordTimes = bucket.every(function (w) {
+        return isFinite(Number(w.start)) && isFinite(Number(w.end)) && Number(w.end) >= Number(w.start);
       });
+      if (progressive && hasWordTimes && bucket.length > 1) {
+        // Cumulative cues synced to speech: word1, word1 word2, ...
+        for (var k = 0; k < bucket.length; k++) {
+          var cueStart = Number(clampNonNeg(bucket[k].start).toFixed(3));
+          var cueEnd;
+          if (k < bucket.length - 1) {
+            cueEnd = Number(clampNonNeg(bucket[k + 1].start).toFixed(3));
+            if (cueEnd <= cueStart) {
+              continue; // same timestamp: next cumulative cue covers it
+            }
+          } else {
+            cueEnd = Math.max(end, Number((cueStart + 0.15).toFixed(3)));
+          }
+          var partial = normalizeArabicSpacing(bucket
+            .slice(0, k + 1)
+            .map(function (w) { return String(w.word).trim(); })
+            .join(" "));
+          cues.push({
+            id: nextId++,
+            start: cueStart,
+            end: cueEnd,
+            text: wrapLines(partial, maxCharsPerLine, maxLines),
+            words: bucket.slice(0, k + 1)
+          });
+        }
+      } else {
+        cues.push({
+          id: nextId++,
+          start: start,
+          end: end,
+          text: wrapLines(joined, maxCharsPerLine, maxLines),
+          words: bucket.slice()
+        });
+      }
       bucket = [];
     }
 
