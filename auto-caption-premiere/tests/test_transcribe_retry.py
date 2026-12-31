@@ -8,6 +8,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 T = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(T)
+T.download_model_from_github = lambda *a, **k: None  # HF-path tests stay offline
 
 
 class FakeResponse:
@@ -101,3 +102,111 @@ class RetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- GitHub-hosted model download ---
+import hashlib
+import io
+import json as _json
+import pathlib as _pl
+import tempfile
+import zipfile as _zf
+
+# Reload a pristine module (the one above has github stubbed out)
+_spec2 = importlib.util.spec_from_file_location(
+    "transcribe2", _pl.Path(__file__).parent.parent / "backend" / "transcribe.py"
+)
+T2 = importlib.util.module_from_spec(_spec2)
+_spec2.loader.exec_module(T2)
+
+
+def _model_zip(model="tiny"):
+    buf = io.BytesIO()
+    with _zf.ZipFile(buf, "w", _zf.ZIP_STORED) as z:
+        z.writestr(f"{model}/model.bin", b"BIN" * 100)
+        z.writestr(f"{model}/config.json", "{}")
+        z.writestr(f"{model}/tokenizer.json", "{}")
+    return buf.getvalue()
+
+
+class FakeResp(io.BytesIO):
+    def __init__(self, data, status=200):
+        super().__init__(data)
+        self.status = status
+        self.headers = {"Content-Length": str(len(data))}
+
+
+def fake_opener(files, ranges=None):
+    def opener(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else req
+        name = url.rsplit("/", 1)[-1]
+        data = files[name]
+        rng = req.headers.get("Range") if hasattr(req, "headers") else None
+        if rng and ranges is not None:
+            ranges.append(rng)
+            start = int(rng.split("=")[1].rstrip("-"))
+            return FakeResp(data[start:], status=206)
+        return FakeResp(data)
+    return opener
+
+
+class GithubDownloadTests(unittest.TestCase):
+    def _setup(self, parts_data, model="tiny"):
+        manifest = {"models": {model: {"parts": [
+            {"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()}
+            for n, d in parts_data
+        ]}}}
+        files = {"models-manifest.json": _json.dumps(manifest).encode()}
+        files.update(dict(parts_data))
+        return files
+
+    def test_download_extract_and_cache(self):
+        z = _model_zip()
+        files = self._setup([("tiny.zip", z)])
+        with tempfile.TemporaryDirectory() as td:
+            out = T2.download_model_from_github("tiny", td, lambda *a, **k: None, fake_opener(files))
+            self.assertEqual(_pl.Path(out, "model.bin").read_bytes(), b"BIN" * 100)
+            # second call: cached, opener must not be needed
+            out2 = T2.download_model_from_github(
+                "tiny", td, lambda *a, **k: None,
+                lambda *a, **k: (_ for _ in ()).throw(AssertionError("network!")),
+            )
+            self.assertEqual(out, out2)
+
+    def test_resume_partial(self):
+        z = _model_zip()
+        files = self._setup([("tiny.zip", z)])
+        ranges = []
+        with tempfile.TemporaryDirectory() as td:
+            _pl.Path(td, "tiny.zip.part").write_bytes(z[:50])
+            out = T2.download_model_from_github(
+                "tiny", td, lambda *a, **k: None, fake_opener(files, ranges))
+            self.assertEqual(ranges, ["bytes=50-"])
+            self.assertTrue(_pl.Path(out, "model.bin").exists())
+
+    def test_checksum_mismatch_raises_arabic(self):
+        z = bytearray(_model_zip()); z[10] ^= 1
+        files = self._setup([("tiny.zip", _model_zip())])
+        files["tiny.zip"] = bytes(z)
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(T2.ModelDownloadError):
+                T2.download_model_from_github("tiny", td, lambda *a, **k: None, fake_opener(files))
+
+    def test_split_parts_large(self):
+        z = _model_zip("large-v3")
+        half = len(z) // 2
+        files = self._setup(
+            [("large-v3.zip.001", z[:half]), ("large-v3.zip.002", z[half:])],
+            model="large-v3",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            out = T2.download_model_from_github(
+                "large-v3", td, lambda *a, **k: None, fake_opener(files))
+            self.assertTrue(_pl.Path(out, "model.bin").exists())
+
+    def test_manifest_unavailable_returns_none_for_hf_fallback(self):
+        def opener(req, timeout=None):
+            raise OSError("404")
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIsNone(
+                T2.download_model_from_github("small", td, lambda *a, **k: None, opener))

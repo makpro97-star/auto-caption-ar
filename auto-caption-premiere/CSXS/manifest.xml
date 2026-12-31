@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0"
                    ExtensionBundleId="com.iqcaptions.autocaption"
-                   ExtensionBundleVersion="1.1.5"
+                   ExtensionBundleVersion="1.1.6"
                    ExtensionBundleName="Auto Caption AR"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.iqcaptions.autocaption.panel" Version="1.1.5" />
+    <Extension Id="com.iqcaptions.autocaption.panel" Version="1.1.6" />
   </ExtensionList>
 
   <ExecutionEnvironment>

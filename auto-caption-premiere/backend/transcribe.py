@@ -8,6 +8,7 @@ Premiere Pro CEP panel can display real-time progress and Arabic captions.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -17,6 +18,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -492,6 +496,126 @@ def arabic_download_error(exc: BaseException, model_name: str) -> str:
     return f"{head}\nتشخيص: {type(exc).__name__}: {exc}"
 
 
+MODELS_BASE_URL = os.environ.get(
+    "AUTO_CAPTION_MODELS_URL",
+    "https://github.com/makpro97-star/auto-caption-ar/releases/download/models-v1",
+)
+GITHUB_MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download_with_resume(url: str, dest: Path, label: str, emit_fn: Any,
+                          opener: Any = urllib.request.urlopen) -> None:
+    """Download url to dest, resuming a .part file, emitting Arabic progress."""
+    part = dest.with_suffix(dest.suffix + ".part")
+    existing = part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": "AutoCaptionAR"}
+    if existing:
+        headers["Range"] = f"bytes={existing}-"
+    req = urllib.request.Request(url, headers=headers)
+    with opener(req, timeout=60) as resp:
+        status = getattr(resp, "status", 200)
+        if existing and status != 206:
+            existing = 0  # server ignored Range: restart
+        total = existing + int(resp.headers.get("Content-Length") or 0)
+        mode = "ab" if existing else "wb"
+        done = existing
+        last_pct = -1
+        with open(part, mode) as f:
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if total:
+                    pct = int(done * 100 / total)
+                    if pct >= last_pct + 5 or pct == 100:
+                        last_pct = pct
+                        emit_fn(
+                            "status",
+                            message=f"دا ينزّل نموذج {label} من GitHub... {pct}%",
+                            progress=15,
+                        )
+    part.replace(dest)
+
+
+def download_model_from_github(model_name: str, download_root: Optional[str],
+                               emit_fn: Any = emit,
+                               opener: Any = urllib.request.urlopen) -> Optional[str]:
+    """Fetch model zip(s) from our GitHub models release; return local dir.
+
+    Returns None when GitHub hosting is unavailable (caller falls back to
+    HuggingFace). Raises ModelDownloadError on checksum mismatch.
+    """
+    if model_name not in GITHUB_MODELS or not download_root:
+        return None
+    root = Path(download_root)
+    model_dir = root / model_name
+    if (model_dir / "model.bin").exists() and (model_dir / "config.json").exists():
+        return str(model_dir)
+    try:
+        with opener(f"{MODELS_BASE_URL}/models-manifest.json", timeout=30) as resp:
+            manifest = json.loads(resp.read().decode("utf-8"))
+        entry = manifest["models"][model_name]
+        parts = entry["parts"]  # [{name, size, sha256}]
+    except Exception:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    zip_path = root / f"{model_name}.zip"
+    try:
+        if len(parts) == 1:
+            _download_with_resume(
+                f"{MODELS_BASE_URL}/{parts[0]['name']}", zip_path, model_name, emit_fn, opener
+            )
+            if _sha256_file(zip_path) != parts[0]["sha256"]:
+                zip_path.unlink(missing_ok=True)
+                raise ModelDownloadError(
+                    f"ملف نموذج {model_name} وصل تالفاً (فحص السلامة فشل). جرّب مرة ثانية."
+                )
+        else:
+            with open(zip_path, "wb") as out:
+                for part_info in parts:
+                    part_path = root / part_info["name"]
+                    _download_with_resume(
+                        f"{MODELS_BASE_URL}/{part_info['name']}", part_path,
+                        model_name, emit_fn, opener,
+                    )
+                    if _sha256_file(part_path) != part_info["sha256"]:
+                        part_path.unlink(missing_ok=True)
+                        raise ModelDownloadError(
+                            f"جزء من نموذج {model_name} وصل تالفاً (فحص السلامة فشل). جرّب مرة ثانية."
+                        )
+                    with open(part_path, "rb") as pf:
+                        shutil.copyfileobj(pf, out, 1024 * 1024)
+                    part_path.unlink(missing_ok=True)
+        tmp_dir = root / f".{model_name}.extracting"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True)
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(tmp_dir)
+        # Zip contains a top folder named after the model, or flat files.
+        inner = tmp_dir / model_name
+        src = inner if inner.is_dir() else tmp_dir
+        shutil.rmtree(model_dir, ignore_errors=True)
+        shutil.move(str(src), str(model_dir))
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return str(model_dir)
+    except ModelDownloadError:
+        raise
+    except Exception:
+        return None
+    finally:
+        zip_path.unlink(missing_ok=True)
+
+
 def load_whisper_model(
     model_cls: Any,
     model_name: str,
@@ -517,6 +641,10 @@ def load_whisper_model(
             pass  # older faster-whisper without local_files_only
         except Exception:
             pass  # not cached yet (or incomplete): fall through to download
+        # Preferred download route: our GitHub models release (no HF limits).
+        github_dir = download_model_from_github(model_name, download_root, emit_fn)
+        if github_dir:
+            return model_cls(github_dir, **kwargs)
 
     last_exc: Optional[BaseException] = None
     for attempt in range(1, max_attempts + 1):
