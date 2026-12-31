@@ -104,12 +104,13 @@ def upload_asset(release, path: Path, existing):
     print(f"uploading {path.name} ({size/1e6:.0f} MB)", flush=True)
     for attempt in range(1, 4):
         try:
-            # Stream from disk (no whole-file read) with a long timeout:
-            # medium/large assets are 1.5-1.9 GB and outlive a 120s limit.
+            # Parts are <=450 MB; read whole part (urllib file-object bodies
+            # send chunked encoding that GitHub's upload API rejects 400).
             with open(path, "rb") as f:
-                api("POST", url, data=f, raw=True, timeout=1800,
-                    headers={"Content-Type": "application/octet-stream",
-                             "Content-Length": str(size)})
+                data = f.read()
+            api("POST", url, data=data, raw=True, timeout=1800,
+                headers={"Content-Type": "application/octet-stream",
+                         "Content-Length": str(size)})
             return
         except Exception as exc:
             print(f"::warning::upload {path.name} attempt {attempt} failed: {exc}", flush=True)
