@@ -4,7 +4,7 @@ Assemble one downloadable release zip per platform.
 
 Layout inside the zip (what the end user sees after extracting):
     AutoCaptionAR-<label>/
-        1-INSTALL.bat          (Windows)  or  install.command (macOS)
+        1-INSTALL.bat          (Windows)  or  1-INSTALL.command (macOS)
         auto-caption-premiere/ (CEP panel + backend-dist/ frozen backend)
         اقرأني.txt              (Arabic install guide, plain text)
         README.txt
@@ -79,7 +79,7 @@ def main() -> int:
     if is_windows:
         shutil.copy2(ROOT / "installers" / "windows" / "install.bat", staging / "1-INSTALL.bat")
     else:
-        installer = staging / "install.command"
+        installer = staging / "1-INSTALL.command"
         shutil.copy2(ROOT / "installers" / "mac" / "install.command", installer)
         installer.chmod(0o755)
         backend_exe = panel_dest / "backend-dist" / "autocaption-backend" / "autocaption-backend"

@@ -64,6 +64,8 @@ if command -v xattr >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$STAGED_PLUGIN" 2>/dev/null || true
 fi
 chmod +x "$STAGED_PLUGIN/backend-dist/autocaption-backend/autocaption-backend" 2>/dev/null || true
+chmod +x "$STAGED_PLUGIN/backend-dist/autocaption-backend/ffmpeg" 2>/dev/null || true
+chmod +x "$STAGED_PLUGIN/backend-dist/autocaption-backend/_internal/ffmpeg" 2>/dev/null || true
 printf '✓ نسخت ملفات الإضافة والمحرك المدمج.\n'
 
 step "أفعّل وضع إضافات Adobe (CSXS 9 إلى 14)..."
@@ -89,6 +91,12 @@ if [ -e "$TARGET_DIR" ] || [ -L "$TARGET_DIR" ]; then
     BACKUP_DIR="$CEP_ROOT/auto-caption-premiere.backup-$STAMP-$n"
     n=$((n + 1))
   done
+  if [ -L "$TARGET_DIR" ]; then
+    # نسخة قديمة مربوطة برابط رمزي (مثل نسخة Downloads): ننقل الرابط
+    # نفسه فقط، ومجلد الهدف الأصلي ما ينلمس ولا ينحذف منه شي.
+    printf 'ℹ النسخة الحالية رابط رمزي إلى: %s\n' "$(readlink "$TARGET_DIR")"
+    printf '  راح أنقل الرابط فقط للنسخة الاحتياطية، والمجلد الأصلي يبقى مثل ما هو.\n'
+  fi
   mv "$TARGET_DIR" "$BACKUP_DIR" || fail "ما كدرت أنقل النسخة القديمة للنسخة الاحتياطية."
   printf '✓ النسخة القديمة محفوظة هنا:\n  %s\n' "$BACKUP_DIR"
 fi
@@ -104,7 +112,7 @@ step "أفحص محرك التفريغ المدمج..."
 CHECK_OUT="$("$TARGET_DIR/backend-dist/autocaption-backend/autocaption-backend" --check 2>/dev/null || true)"
 case "$CHECK_OUT" in
   *'"faster_whisper_installed": true'*)
-    printf '✓ المحرك جاهز.\n' ;;
+    printf 'ENGINE OK — المحرك جاهز.\n' ;;
   *)
     printf '⚠ المحرك ما اجتاز الفحص. جرّب فتح اللوحة داخل بريمير، وإذا طلع خطأ أعد التثبيت من زب جديد.\n' ;;
 esac
