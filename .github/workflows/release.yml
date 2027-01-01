@@ -1,8 +1,8 @@
 name: Build and release Auto Caption AR
 
-# Windows first: every push to main builds Windows and publishes the zip
-# as a downloadable prerelease asset (test build). Tag v* builds Windows +
-# macOS and publishes a full Release. Manual dispatch builds all.
+# Every push to main builds Windows + macOS (Apple Silicon) and publishes
+# both zips as downloadable prerelease assets (test build). Tag v* builds
+# the same and publishes a full Release. Manual dispatch builds all.
 # Nothing is code-signed (by choice): SmartScreen/Gatekeeper warning is
 # expected and explained in INSTALL.md.
 
@@ -62,6 +62,8 @@ jobs:
           grep -q '"faster_whisper_installed": true' check.json
           grep -q '"ffmpeg_installed": true' check.json
           grep -q '"frozen": true' check.json
+          grep -q '"decode_ok": true' check.json
+          grep -q '"cpu_transcribe_ok": true' check.json
       - name: Package release zip
         shell: bash
         run: |
@@ -86,7 +88,6 @@ jobs:
 
   build-mac:
     name: Build (${{ matrix.label }})
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -94,8 +95,6 @@ jobs:
         include:
           - os: macos-14
             label: mac-arm64
-          - os: macos-13
-            label: mac-intel
     env:
       LABEL: ${{ matrix.label }}
     steps:
@@ -132,6 +131,8 @@ jobs:
           grep -q '"faster_whisper_installed": true' check.json
           grep -q '"ffmpeg_installed": true' check.json
           grep -q '"frozen": true' check.json
+          grep -q '"decode_ok": true' check.json
+          grep -q '"cpu_transcribe_ok": true' check.json
       - name: Package release zip
         shell: bash
         run: |
@@ -155,8 +156,8 @@ jobs:
           if-no-files-found: error
 
   test-release:
-    name: Publish Windows test prerelease
-    needs: build-windows
+    name: Publish Windows + Mac test prerelease
+    needs: [build-windows, build-mac]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -167,17 +168,25 @@ jobs:
         with:
           name: AutoCaptionAR-windows
           path: release-assets
-      - name: Publish prerelease with Windows zip
+      - name: Download Mac zip
+        uses: actions/download-artifact@v4
+        with:
+          name: AutoCaptionAR-mac-arm64
+          path: release-assets
+      - name: Publish prerelease with Windows + Mac zips
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.1.0-test.${{ github.run_number }}
-          name: Auto Caption AR v1.1.0 test build ${{ github.run_number }} (Windows)
+          name: Auto Caption AR test build ${{ github.run_number }} (Windows + Mac)
           prerelease: true
           files: release-assets/*.zip
           body: |
-            ## نسخة تجريبية للويندوز / Windows test build
-            نزّل `AutoCaptionAR-windows-v1.1.0.zip`، فك الضغط كامل، وشغّل `install.bat`.
-            إذا ظهر تحذير SmartScreen: **More info ← Run anyway** (البرنامج غير موقّع).
+            ## نسخة تجريبية / Test build
+            - **ويندوز:** نزّل `AutoCaptionAR-windows-*.zip`، فك الضغط كامل، وشغّل `1-INSTALL.bat`.
+              إذا ظهر تحذير SmartScreen: **More info ← Run anyway** (البرنامج غير موقّع).
+            - **ماك (Apple Silicon):** نزّل `AutoCaptionAR-mac-arm64-*.zip`، فك الضغط كامل،
+              وكليك يمين على `1-INSTALL.command` ← **Open** ← **Open**.
+              إذا ما ظهر خيار Open: **System Settings ← Privacy & Security ← Open Anyway**.
             بعد التثبيت أعد تشغيل Premiere Pro وافتح:
             **Window ← Extensions ← Auto Caption AR (كابشن تلقائي)**
             أول توليد كابشن ينزّل نموذج `small` مرة واحدة (حوالي 490 ميغابايت)، وبعدها يشتغل بدون إنترنت.
@@ -205,8 +214,8 @@ jobs:
             ## التثبيت / Install
             - **Windows:** نزّل `AutoCaptionAR-windows-*.zip`، فك الضغط، وشغّل `install.bat`.
               إذا ظهر تحذير SmartScreen: **More info ← Run anyway**.
-            - **macOS:** نزّل نسخة جهازك (arm64 لأجهزة M1/M2/M3/M4، intel للأقدم)،
-              فك الضغط، وكليك يمين على `install.command` ← **Open**.
+            - **macOS:** نزّل نسخة `mac-arm64` (أجهزة M1/M2/M3/M4)،
+              فك الضغط، وكليك يمين على `1-INSTALL.command` ← **Open**.
             - بعد التثبيت أعد تشغيل Premiere Pro وافتح:
               **Window ← Extensions ← Auto Caption AR**
             - أول توليد كابشن ينزّل نموذج `small` مرة واحدة (حوالي 490 ميغابايت).
