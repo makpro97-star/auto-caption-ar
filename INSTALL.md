@@ -92,3 +92,12 @@ Admin، وإذا عندك نسخة سابقة يحفظها احتياطياً ب
   Protection history**، وإذا لكيت `autocaption-backend.exe` اختر
   **Restore / Allow**، وبعدها أعد التثبيت. رسالة الخطأ داخل اللوحة تعرض
   المسارات المفحوصة — صوّرها إذا استمرت المشكلة.
+
+## macOS (Apple Silicon)
+
+1. نزّل `AutoCaptionAR-mac-arm64-v1.2.1.zip` وفك ضغطه كامل.
+2. أغلق Premiere Pro، وكليك يمين على `1-INSTALL.command` ← **Open** ← **Open**.
+   إذا ما ظهر خيار Open: **System Settings ← Privacy & Security ← Open Anyway**.
+3. تأكد أن المثبّت كتب **ENGINE OK**، وبعدها افتح Premiere ←
+   **Window ← Extensions ← Auto Caption AR**.
+4. أول مرة تختار نموذجاً (مثلاً small ~490MB) ينزّل من GitHub، وبعدها يشتغل بدون نت.
